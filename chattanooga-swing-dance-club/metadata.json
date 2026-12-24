@@ -1,0 +1,6 @@
+{
+  "name": "Chattanooga Swing Dance Club — Пермь",
+  "description": "Танцевальный клуб свинговых танцев в Перми: Линди-хоп, Бальбоа и Шэг. Старт с нового набора, своя пара не требуется.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

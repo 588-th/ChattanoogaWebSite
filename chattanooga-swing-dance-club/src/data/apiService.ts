@@ -1,0 +1,398 @@
+import type {
+  ClubEventRecord,
+  DirectionRecord,
+  FaqItemRecord,
+  GalleryItemRecord,
+  PricingOptionRecord,
+  ReorderCollectionKey,
+  ScheduleSlotRecord,
+  SiteConfigData,
+  SiteContentSnapshot,
+  SocialLinkRecord,
+  VenueRecord,
+} from './cmsSchema';
+
+export interface AuthUserSummary {
+  id: string;
+  username: string;
+  displayName: string;
+  role: 'owner' | 'admin';
+  envManaged: boolean;
+}
+
+export interface AuthStatusResponse {
+  configured: boolean;
+  envManaged: boolean;
+  authenticated: boolean;
+  user?: AuthUserSummary;
+  dbPathLabel?: string;
+}
+
+export interface AuthSessionResponse {
+  token: string;
+  expiresAt: string;
+  envManaged: boolean;
+  dbPathLabel?: string;
+  user: AuthUserSummary;
+}
+
+export interface PublicAdminUser {
+  id: string;
+  username: string;
+  displayName: string;
+  role: 'owner' | 'admin';
+  createdAt: string;
+  createdBy: string;
+  lastLoginAt: string | null;
+}
+
+export interface AuditLogEntry {
+  id: number;
+  createdAt: string;
+  actorId: string;
+  actorUsername: string;
+  actorRole: string;
+  action: string;
+  section: string;
+  targetId: string;
+  summary: string;
+}
+
+export interface SiteBackupPayload {
+  version: number;
+  exportedAt: string;
+  club: string;
+  content: SiteContentSnapshot;
+}
+
+async function apiRequest<T>(
+  url: string,
+  options: {
+    method?: string;
+    token?: string | null;
+    body?: unknown;
+  } = {},
+): Promise<T> {
+  const headers: Record<string, string> = {};
+  if (options.body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+  }
+  if (options.token) {
+    headers.Authorization = `Bearer ${options.token}`;
+  }
+
+  const res = await fetch(url, {
+    method: options.method ?? 'GET',
+    headers,
+    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+  });
+
+  const data = await res.json().catch(() => null);
+  if (!res.ok) {
+    const message =
+      data && typeof data === 'object' && 'error' in data && typeof data.error === 'string'
+        ? data.error
+        : `Ошибка запроса (${res.status}).`;
+    throw new Error(message);
+  }
+  return data as T;
+}
+
+export function fetchSiteContent(): Promise<SiteContentSnapshot> {
+  return apiRequest<SiteContentSnapshot>('/api/content');
+}
+
+export function fetchAuthStatus(token: string | null): Promise<AuthStatusResponse> {
+  return apiRequest<AuthStatusResponse>('/api/auth/status', { token });
+}
+
+export function setupOwnerAccount(
+  username: string,
+  displayName: string,
+  password: string,
+): Promise<AuthSessionResponse> {
+  return apiRequest<AuthSessionResponse>('/api/auth/setup', {
+    method: 'POST',
+    body: { username, displayName, password },
+  });
+}
+
+export function loginAdmin(username: string, password: string): Promise<AuthSessionResponse> {
+  return apiRequest<AuthSessionResponse>('/api/auth/login', {
+    method: 'POST',
+    body: { username, password },
+  });
+}
+
+export function logoutAdmin(token: string): Promise<{ ok: boolean }> {
+  return apiRequest<{ ok: boolean }>('/api/auth/logout', {
+    method: 'POST',
+    token,
+  });
+}
+
+export function changeAdminPassword(
+  currentPassword: string,
+  newPassword: string,
+  token: string,
+): Promise<{ ok: boolean; token?: string; expiresAt?: string }> {
+  return apiRequest<{ ok: boolean; token?: string; expiresAt?: string }>(
+    '/api/auth/change-password',
+    {
+      method: 'POST',
+      token,
+      body: { currentPassword, newPassword },
+    },
+  );
+}
+
+export function fetchAdminUsersApi(token: string): Promise<{ users: PublicAdminUser[] }> {
+  return apiRequest<{ users: PublicAdminUser[] }>('/api/admin/users', { token });
+}
+
+export function createAdminUserApi(
+  input: { username: string; displayName: string; password: string },
+  token: string,
+): Promise<{ user: PublicAdminUser; users: PublicAdminUser[] }> {
+  return apiRequest<{ user: PublicAdminUser; users: PublicAdminUser[] }>('/api/admin/users', {
+    method: 'POST',
+    token,
+    body: input,
+  });
+}
+
+export function deleteAdminUserApi(
+  id: string,
+  token: string,
+): Promise<{ ok: boolean; users: PublicAdminUser[] }> {
+  return apiRequest<{ ok: boolean; users: PublicAdminUser[] }>(
+    `/api/admin/users/${encodeURIComponent(id)}`,
+    {
+      method: 'DELETE',
+      token,
+    },
+  );
+}
+
+export function resetAdminUserPasswordApi(
+  id: string,
+  newPassword: string,
+  token: string,
+): Promise<{ ok: boolean }> {
+  return apiRequest<{ ok: boolean }>(
+    `/api/admin/users/${encodeURIComponent(id)}/reset-password`,
+    {
+      method: 'POST',
+      token,
+      body: { newPassword },
+    },
+  );
+}
+
+export function fetchAuditLogsApi(
+  token: string,
+  options?: { limit?: number; username?: string; section?: string },
+): Promise<{ logs: AuditLogEntry[] }> {
+  const params = new URLSearchParams();
+  if (options?.limit !== undefined) params.set('limit', String(options.limit));
+  if (options?.username) params.set('username', options.username);
+  if (options?.section) params.set('section', options.section);
+  const qs = params.toString();
+  return apiRequest<{ logs: AuditLogEntry[] }>(`/api/admin/audit-logs${qs ? `?${qs}` : ''}`, {
+    token,
+  });
+}
+
+export function downloadBackupApi(token: string): Promise<SiteBackupPayload> {
+  return apiRequest<SiteBackupPayload>('/api/admin/backup', { token });
+}
+
+export function restoreBackupApi(
+  payload: unknown,
+  token: string,
+): Promise<SiteContentSnapshot> {
+  return apiRequest<SiteContentSnapshot>('/api/admin/restore', {
+    method: 'POST',
+    token,
+    body: payload,
+  });
+}
+
+export function uploadMediaApi(
+  dataUrl: string,
+  token: string,
+): Promise<{ url: string; filename: string }> {
+  return apiRequest<{ url: string; filename: string }>('/api/uploads', {
+    method: 'POST',
+    token,
+    body: { dataUrl },
+  });
+}
+
+export function resetDefaultsApi(token: string): Promise<SiteContentSnapshot> {
+  return apiRequest<SiteContentSnapshot>('/api/reset-defaults', {
+    method: 'POST',
+    token,
+  });
+}
+
+export function saveSiteConfigApi(
+  config: SiteConfigData,
+  token: string,
+): Promise<SiteContentSnapshot> {
+  return apiRequest<SiteContentSnapshot>('/api/site-config', {
+    method: 'PUT',
+    token,
+    body: config,
+  });
+}
+
+export function saveDirectionApi(
+  item: DirectionRecord,
+  token: string,
+): Promise<SiteContentSnapshot> {
+  return apiRequest<SiteContentSnapshot>(`/api/directions/${encodeURIComponent(item.id)}`, {
+    method: 'PUT',
+    token,
+    body: item,
+  });
+}
+
+export function deleteDirectionApi(id: string, token: string): Promise<SiteContentSnapshot> {
+  return apiRequest<SiteContentSnapshot>(`/api/directions/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    token,
+  });
+}
+
+export function saveScheduleSlotApi(
+  item: ScheduleSlotRecord,
+  token: string,
+): Promise<SiteContentSnapshot> {
+  return apiRequest<SiteContentSnapshot>(`/api/schedule/${encodeURIComponent(item.id)}`, {
+    method: 'PUT',
+    token,
+    body: item,
+  });
+}
+
+export function deleteScheduleSlotApi(id: string, token: string): Promise<SiteContentSnapshot> {
+  return apiRequest<SiteContentSnapshot>(`/api/schedule/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    token,
+  });
+}
+
+export function savePricingOptionApi(
+  item: PricingOptionRecord,
+  token: string,
+): Promise<SiteContentSnapshot> {
+  return apiRequest<SiteContentSnapshot>(`/api/pricing/${encodeURIComponent(item.id)}`, {
+    method: 'PUT',
+    token,
+    body: item,
+  });
+}
+
+export function deletePricingOptionApi(id: string, token: string): Promise<SiteContentSnapshot> {
+  return apiRequest<SiteContentSnapshot>(`/api/pricing/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    token,
+  });
+}
+
+export function saveVenueApi(item: VenueRecord, token: string): Promise<SiteContentSnapshot> {
+  return apiRequest<SiteContentSnapshot>(`/api/venues/${encodeURIComponent(item.id)}`, {
+    method: 'PUT',
+    token,
+    body: item,
+  });
+}
+
+export function deleteVenueApi(id: string, token: string): Promise<SiteContentSnapshot> {
+  return apiRequest<SiteContentSnapshot>(`/api/venues/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    token,
+  });
+}
+
+export function saveClubEventApi(
+  item: ClubEventRecord,
+  token: string,
+): Promise<SiteContentSnapshot> {
+  return apiRequest<SiteContentSnapshot>(`/api/events/${encodeURIComponent(item.id)}`, {
+    method: 'PUT',
+    token,
+    body: item,
+  });
+}
+
+export function deleteClubEventApi(id: string, token: string): Promise<SiteContentSnapshot> {
+  return apiRequest<SiteContentSnapshot>(`/api/events/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    token,
+  });
+}
+
+export function saveGalleryItemApi(
+  item: GalleryItemRecord,
+  token: string,
+): Promise<SiteContentSnapshot> {
+  return apiRequest<SiteContentSnapshot>(`/api/gallery/${encodeURIComponent(item.id)}`, {
+    method: 'PUT',
+    token,
+    body: item,
+  });
+}
+
+export function deleteGalleryItemApi(id: string, token: string): Promise<SiteContentSnapshot> {
+  return apiRequest<SiteContentSnapshot>(`/api/gallery/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    token,
+  });
+}
+
+export function saveFaqItemApi(item: FaqItemRecord, token: string): Promise<SiteContentSnapshot> {
+  return apiRequest<SiteContentSnapshot>(`/api/faq/${encodeURIComponent(item.id)}`, {
+    method: 'PUT',
+    token,
+    body: item,
+  });
+}
+
+export function deleteFaqItemApi(id: string, token: string): Promise<SiteContentSnapshot> {
+  return apiRequest<SiteContentSnapshot>(`/api/faq/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    token,
+  });
+}
+
+export function saveSocialLinkApi(
+  item: SocialLinkRecord,
+  token: string,
+): Promise<SiteContentSnapshot> {
+  return apiRequest<SiteContentSnapshot>(`/api/social-links/${encodeURIComponent(item.id)}`, {
+    method: 'PUT',
+    token,
+    body: item,
+  });
+}
+
+export function deleteSocialLinkApi(id: string, token: string): Promise<SiteContentSnapshot> {
+  return apiRequest<SiteContentSnapshot>(`/api/social-links/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    token,
+  });
+}
+
+export function reorderCollectionApi(
+  collection: ReorderCollectionKey,
+  orderedIds: string[],
+  token: string,
+): Promise<SiteContentSnapshot> {
+  return apiRequest<SiteContentSnapshot>(`/api/reorder/${encodeURIComponent(collection)}`, {
+    method: 'POST',
+    token,
+    body: { orderedIds },
+  });
+}

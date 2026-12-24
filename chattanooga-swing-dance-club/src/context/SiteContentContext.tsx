@@ -1,0 +1,630 @@
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
+import {
+  DEFAULT_SITE_CONTENT,
+  type ClubEventRecord,
+  type DirectionRecord,
+  type FaqItemRecord,
+  type GalleryItemRecord,
+  type PricingOptionRecord,
+  type ReorderCollectionKey,
+  type ScheduleSlotRecord,
+  type SiteConfigData,
+  type SiteContentSnapshot,
+  type SocialLinkRecord,
+  type VenueRecord,
+} from '../data/cmsSchema';
+import {
+  changeAdminPassword,
+  createAdminUserApi,
+  deleteAdminUserApi,
+  deleteClubEventApi,
+  deleteDirectionApi,
+  deleteFaqItemApi,
+  deleteGalleryItemApi,
+  deletePricingOptionApi,
+  deleteScheduleSlotApi,
+  deleteSocialLinkApi,
+  deleteVenueApi,
+  downloadBackupApi,
+  fetchAdminUsersApi,
+  fetchAuditLogsApi,
+  fetchAuthStatus,
+  fetchSiteContent,
+  loginAdmin,
+  logoutAdmin,
+  reorderCollectionApi,
+  resetAdminUserPasswordApi,
+  resetDefaultsApi,
+  restoreBackupApi,
+  saveClubEventApi,
+  saveDirectionApi,
+  saveFaqItemApi,
+  saveGalleryItemApi,
+  savePricingOptionApi,
+  saveScheduleSlotApi,
+  saveSiteConfigApi,
+  saveSocialLinkApi,
+  saveVenueApi,
+  setupOwnerAccount,
+  uploadMediaApi,
+  type AuditLogEntry,
+  type AuthStatusResponse,
+  type AuthUserSummary,
+  type PublicAdminUser,
+  type SiteBackupPayload,
+} from '../data/apiService';
+
+export type AdminTabKey =
+  | 'general'
+  | 'socials'
+  | 'directions'
+  | 'schedule'
+  | 'venues'
+  | 'events'
+  | 'gallery'
+  | 'faq'
+  | 'users'
+  | 'audit'
+  | 'security';
+
+function isAdminRoute(): boolean {
+  if (typeof window === 'undefined') return false;
+  const p = window.location.pathname.replace(/\/+$/, '');
+  return p === '/admin' || window.location.hash === '#admin';
+}
+
+interface SiteContentContextValue {
+  content: SiteContentSnapshot;
+  loading: boolean;
+  authReady: boolean;
+  authStatus: AuthStatusResponse;
+  currentUser: AuthUserSummary | null;
+  isAdmin: boolean;
+  isOwner: boolean;
+  adminPanelOpen: boolean;
+  activeAdminTab: AdminTabKey;
+  openAdminPanel: (tab?: AdminTabKey) => void;
+  closeAdminPanel: () => void;
+  setActiveAdminTab: (tab: AdminTabKey) => void;
+  setupOwner: (username: string, displayName: string, password: string) => Promise<void>;
+  signInWithCredentials: (username: string, password: string) => Promise<void>;
+  updatePassword: (currentPassword: string, newPassword: string) => Promise<void>;
+  signOutUser: () => Promise<void>;
+  listAdminUsers: () => Promise<PublicAdminUser[]>;
+  createAdminUser: (input: {
+    username: string;
+    displayName: string;
+    password: string;
+  }) => Promise<PublicAdminUser[]>;
+  deleteAdminUser: (id: string) => Promise<PublicAdminUser[]>;
+  resetAdminUserPassword: (id: string, newPassword: string) => Promise<void>;
+  listAuditLogs: (options?: { limit?: number; username?: string }) => Promise<AuditLogEntry[]>;
+  refreshContent: () => Promise<void>;
+  resetDefaults: () => Promise<void>;
+  updateSiteConfig: (config: SiteConfigData) => Promise<void>;
+  upsertDirection: (item: DirectionRecord) => Promise<void>;
+  deleteDirection: (id: string) => Promise<void>;
+  upsertScheduleSlot: (item: ScheduleSlotRecord) => Promise<void>;
+  deleteScheduleSlot: (id: string) => Promise<void>;
+  upsertPricingOption: (item: PricingOptionRecord) => Promise<void>;
+  deletePricingOption: (id: string) => Promise<void>;
+  upsertVenue: (item: VenueRecord) => Promise<void>;
+  deleteVenue: (id: string) => Promise<void>;
+  upsertClubEvent: (item: ClubEventRecord) => Promise<void>;
+  deleteClubEvent: (id: string) => Promise<void>;
+  upsertGalleryItem: (item: GalleryItemRecord) => Promise<void>;
+  deleteGalleryItem: (id: string) => Promise<void>;
+  upsertFaqItem: (item: FaqItemRecord) => Promise<void>;
+  deleteFaqItem: (id: string) => Promise<void>;
+  upsertSocialLink: (item: SocialLinkRecord) => Promise<void>;
+  deleteSocialLink: (id: string) => Promise<void>;
+  reorderItems: (collection: ReorderCollectionKey, orderedIds: string[]) => Promise<void>;
+  uploadMediaFile: (dataUrl: string) => Promise<string>;
+  exportBackup: () => Promise<SiteBackupPayload>;
+  restoreBackup: (payload: unknown) => Promise<void>;
+}
+
+const SiteContentContext = createContext<SiteContentContextValue | null>(null);
+
+export function SiteContentProvider({ children }: { children: ReactNode }) {
+  const [content, setContent] = useState<SiteContentSnapshot>(DEFAULT_SITE_CONTENT);
+  const [loading, setLoading] = useState(true);
+
+  // Session Bearer token kept strictly in React memory (never localStorage/sessionStorage)
+  const [authToken, setAuthToken] = useState<string | null>(null);
+  const authTokenRef = useRef<string | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [authStatus, setAuthStatus] = useState<AuthStatusResponse>({
+    configured: false,
+    envManaged: false,
+    authenticated: false,
+  });
+
+  const [adminPanelOpen, setAdminPanelOpen] = useState<boolean>(() => isAdminRoute());
+  const [activeAdminTab, setActiveAdminTab] = useState<AdminTabKey>('general');
+
+  const isAdmin = Boolean(authToken && authStatus.authenticated);
+  const currentUser = isAdmin ? (authStatus.user ?? null) : null;
+  const isOwner = Boolean(currentUser && currentUser.role === 'owner');
+
+  const refreshContent = useCallback(async () => {
+    try {
+      const next = await fetchSiteContent();
+      setContent(next);
+    } catch (error) {
+      console.error('Failed to load site content from SQLite API:', error);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  const refreshAuthStatus = useCallback(async () => {
+    const activeToken = authTokenRef.current;
+    try {
+      const status = await fetchAuthStatus(activeToken);
+      setAuthStatus(status);
+      if (!status.authenticated && activeToken) {
+        authTokenRef.current = null;
+        setAuthToken(null);
+      }
+    } catch (error) {
+      console.error('Failed to fetch auth status:', error);
+    } finally {
+      setAuthReady(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshContent();
+    void refreshAuthStatus();
+  }, [refreshContent, refreshAuthStatus]);
+
+  useEffect(() => {
+    const syncRoute = () => {
+      if (isAdminRoute()) {
+        setAdminPanelOpen(true);
+        void refreshAuthStatus();
+      }
+    };
+    window.addEventListener('popstate', syncRoute);
+    window.addEventListener('hashchange', syncRoute);
+    return () => {
+      window.removeEventListener('popstate', syncRoute);
+      window.removeEventListener('hashchange', syncRoute);
+    };
+  }, [refreshAuthStatus]);
+
+  const requireToken = useCallback((): string => {
+    if (!authTokenRef.current || !authStatus.authenticated) {
+      throw new Error('Для сохранения изменений войдите как администратор.');
+    }
+    return authTokenRef.current;
+  }, [authStatus.authenticated]);
+
+  const openAdminPanel = useCallback(
+    (tab?: AdminTabKey) => {
+      if (tab) setActiveAdminTab(tab);
+      setAdminPanelOpen(true);
+      void refreshAuthStatus();
+    },
+    [refreshAuthStatus],
+  );
+
+  const closeAdminPanel = useCallback(() => {
+    setAdminPanelOpen(false);
+    if (isAdminRoute()) {
+      window.history.replaceState({}, '', '/');
+    }
+  }, []);
+
+  const setupOwner = useCallback(
+    async (username: string, displayName: string, password: string) => {
+      const res = await setupOwnerAccount(username, displayName, password);
+      authTokenRef.current = res.token;
+      setAuthToken(res.token);
+      setActiveAdminTab('general');
+      setAuthStatus({
+        configured: true,
+        envManaged: res.envManaged,
+        authenticated: true,
+        user: res.user,
+        dbPathLabel: res.dbPathLabel,
+      });
+    },
+    [],
+  );
+
+  const signInWithCredentials = useCallback(async (username: string, password: string) => {
+    const res = await loginAdmin(username, password);
+    authTokenRef.current = res.token;
+    setAuthToken(res.token);
+    setActiveAdminTab('general');
+    setAuthStatus({
+      configured: true,
+      envManaged: res.envManaged,
+      authenticated: true,
+      user: res.user,
+      dbPathLabel: res.dbPathLabel,
+    });
+  }, []);
+
+  const updatePassword = useCallback(
+    async (currentPassword: string, newPassword: string) => {
+      const token = requireToken();
+      const res = await changeAdminPassword(currentPassword, newPassword, token);
+      if (res.token) {
+        authTokenRef.current = res.token;
+        setAuthToken(res.token);
+      }
+    },
+    [requireToken],
+  );
+
+  const signOutUser = useCallback(async () => {
+    const token = authTokenRef.current;
+    authTokenRef.current = null;
+    setAuthToken(null);
+    setActiveAdminTab('general');
+    setAuthStatus((prev) => ({ ...prev, authenticated: false, user: undefined }));
+    if (token) {
+      try {
+        await logoutAdmin(token);
+      } catch {
+        // Ignore network errors on logout after clearing local memory token
+      }
+    }
+  }, []);
+
+  const listAdminUsers = useCallback(async (): Promise<PublicAdminUser[]> => {
+    const token = requireToken();
+    const res = await fetchAdminUsersApi(token);
+    return res.users;
+  }, [requireToken]);
+
+  const createAdminUser = useCallback(
+    async (input: {
+      username: string;
+      displayName: string;
+      password: string;
+    }): Promise<PublicAdminUser[]> => {
+      const token = requireToken();
+      const res = await createAdminUserApi(input, token);
+      return res.users;
+    },
+    [requireToken],
+  );
+
+  const deleteAdminUser = useCallback(
+    async (id: string): Promise<PublicAdminUser[]> => {
+      const token = requireToken();
+      const res = await deleteAdminUserApi(id, token);
+      return res.users;
+    },
+    [requireToken],
+  );
+
+  const resetAdminUserPassword = useCallback(
+    async (id: string, newPassword: string): Promise<void> => {
+      const token = requireToken();
+      await resetAdminUserPasswordApi(id, newPassword, token);
+    },
+    [requireToken],
+  );
+
+  const listAuditLogs = useCallback(
+    async (options?: { limit?: number; username?: string }): Promise<AuditLogEntry[]> => {
+      const token = requireToken();
+      const res = await fetchAuditLogsApi(token, options);
+      return res.logs;
+    },
+    [requireToken],
+  );
+
+  const resetDefaults = useCallback(async () => {
+    const token = requireToken();
+    const next = await resetDefaultsApi(token);
+    setContent(next);
+  }, [requireToken]);
+
+  const updateSiteConfig = useCallback(
+    async (config: SiteConfigData) => {
+      const token = requireToken();
+      const next = await saveSiteConfigApi(config, token);
+      setContent(next);
+    },
+    [requireToken],
+  );
+
+  const upsertDirection = useCallback(
+    async (item: DirectionRecord) => {
+      const token = requireToken();
+      const next = await saveDirectionApi(item, token);
+      setContent(next);
+    },
+    [requireToken],
+  );
+
+  const deleteDirection = useCallback(
+    async (id: string) => {
+      const token = requireToken();
+      const next = await deleteDirectionApi(id, token);
+      setContent(next);
+    },
+    [requireToken],
+  );
+
+  const upsertScheduleSlot = useCallback(
+    async (item: ScheduleSlotRecord) => {
+      const token = requireToken();
+      const next = await saveScheduleSlotApi(item, token);
+      setContent(next);
+    },
+    [requireToken],
+  );
+
+  const deleteScheduleSlot = useCallback(
+    async (id: string) => {
+      const token = requireToken();
+      const next = await deleteScheduleSlotApi(id, token);
+      setContent(next);
+    },
+    [requireToken],
+  );
+
+  const upsertPricingOption = useCallback(
+    async (item: PricingOptionRecord) => {
+      const token = requireToken();
+      const next = await savePricingOptionApi(item, token);
+      setContent(next);
+    },
+    [requireToken],
+  );
+
+  const deletePricingOption = useCallback(
+    async (id: string) => {
+      const token = requireToken();
+      const next = await deletePricingOptionApi(id, token);
+      setContent(next);
+    },
+    [requireToken],
+  );
+
+  const upsertVenue = useCallback(
+    async (item: VenueRecord) => {
+      const token = requireToken();
+      const next = await saveVenueApi(item, token);
+      setContent(next);
+    },
+    [requireToken],
+  );
+
+  const deleteVenue = useCallback(
+    async (id: string) => {
+      const token = requireToken();
+      const next = await deleteVenueApi(id, token);
+      setContent(next);
+    },
+    [requireToken],
+  );
+
+  const upsertClubEvent = useCallback(
+    async (item: ClubEventRecord) => {
+      const token = requireToken();
+      const next = await saveClubEventApi(item, token);
+      setContent(next);
+    },
+    [requireToken],
+  );
+
+  const deleteClubEvent = useCallback(
+    async (id: string) => {
+      const token = requireToken();
+      const next = await deleteClubEventApi(id, token);
+      setContent(next);
+    },
+    [requireToken],
+  );
+
+  const upsertGalleryItem = useCallback(
+    async (item: GalleryItemRecord) => {
+      const token = requireToken();
+      const next = await saveGalleryItemApi(item, token);
+      setContent(next);
+    },
+    [requireToken],
+  );
+
+  const deleteGalleryItem = useCallback(
+    async (id: string) => {
+      const token = requireToken();
+      const next = await deleteGalleryItemApi(id, token);
+      setContent(next);
+    },
+    [requireToken],
+  );
+
+  const upsertFaqItem = useCallback(
+    async (item: FaqItemRecord) => {
+      const token = requireToken();
+      const next = await saveFaqItemApi(item, token);
+      setContent(next);
+    },
+    [requireToken],
+  );
+
+  const deleteFaqItem = useCallback(
+    async (id: string) => {
+      const token = requireToken();
+      const next = await deleteFaqItemApi(id, token);
+      setContent(next);
+    },
+    [requireToken],
+  );
+
+  const upsertSocialLink = useCallback(
+    async (item: SocialLinkRecord) => {
+      const token = requireToken();
+      const next = await saveSocialLinkApi(item, token);
+      setContent(next);
+    },
+    [requireToken],
+  );
+
+  const deleteSocialLink = useCallback(
+    async (id: string) => {
+      const token = requireToken();
+      const next = await deleteSocialLinkApi(id, token);
+      setContent(next);
+    },
+    [requireToken],
+  );
+
+  const reorderItems = useCallback(
+    async (collection: ReorderCollectionKey, orderedIds: string[]) => {
+      const token = requireToken();
+      const next = await reorderCollectionApi(collection, orderedIds, token);
+      setContent(next);
+    },
+    [requireToken],
+  );
+
+  const uploadMediaFile = useCallback(
+    async (dataUrl: string): Promise<string> => {
+      const token = requireToken();
+      const res = await uploadMediaApi(dataUrl, token);
+      return res.url;
+    },
+    [requireToken],
+  );
+
+  const exportBackup = useCallback(async (): Promise<SiteBackupPayload> => {
+    const token = requireToken();
+    return downloadBackupApi(token);
+  }, [requireToken]);
+
+  const restoreBackup = useCallback(
+    async (payload: unknown): Promise<void> => {
+      const token = requireToken();
+      const next = await restoreBackupApi(payload, token);
+      setContent(next);
+    },
+    [requireToken],
+  );
+
+  const value = useMemo<SiteContentContextValue>(
+    () => ({
+      content,
+      loading,
+      authReady,
+      authStatus,
+      currentUser,
+      isAdmin,
+      isOwner,
+      adminPanelOpen,
+      activeAdminTab,
+      openAdminPanel,
+      closeAdminPanel,
+      setActiveAdminTab,
+      setupOwner,
+      signInWithCredentials,
+      updatePassword,
+      signOutUser,
+      listAdminUsers,
+      createAdminUser,
+      deleteAdminUser,
+      resetAdminUserPassword,
+      listAuditLogs,
+      refreshContent,
+      resetDefaults,
+      updateSiteConfig,
+      upsertDirection,
+      deleteDirection,
+      upsertScheduleSlot,
+      deleteScheduleSlot,
+      upsertPricingOption,
+      deletePricingOption,
+      upsertVenue,
+      deleteVenue,
+      upsertClubEvent,
+      deleteClubEvent,
+      upsertGalleryItem,
+      deleteGalleryItem,
+      upsertFaqItem,
+      deleteFaqItem,
+      upsertSocialLink,
+      deleteSocialLink,
+      reorderItems,
+      uploadMediaFile,
+      exportBackup,
+      restoreBackup,
+    }),
+    [
+      content,
+      loading,
+      authReady,
+      authStatus,
+      currentUser,
+      isAdmin,
+      isOwner,
+      adminPanelOpen,
+      activeAdminTab,
+      openAdminPanel,
+      closeAdminPanel,
+      setupOwner,
+      signInWithCredentials,
+      updatePassword,
+      signOutUser,
+      listAdminUsers,
+      createAdminUser,
+      deleteAdminUser,
+      resetAdminUserPassword,
+      listAuditLogs,
+      refreshContent,
+      resetDefaults,
+      updateSiteConfig,
+      upsertDirection,
+      deleteDirection,
+      upsertScheduleSlot,
+      deleteScheduleSlot,
+      upsertPricingOption,
+      deletePricingOption,
+      upsertVenue,
+      deleteVenue,
+      upsertClubEvent,
+      deleteClubEvent,
+      upsertGalleryItem,
+      deleteGalleryItem,
+      upsertFaqItem,
+      deleteFaqItem,
+      upsertSocialLink,
+      deleteSocialLink,
+      reorderItems,
+      uploadMediaFile,
+      exportBackup,
+      restoreBackup,
+    ],
+  );
+
+  return (
+    <SiteContentContext.Provider value={value}>
+      {children}
+    </SiteContentContext.Provider>
+  );
+}
+
+export function useSiteContent(): SiteContentContextValue {
+  const ctx = useContext(SiteContentContext);
+  if (!ctx) {
+    throw new Error('useSiteContent must be used inside SiteContentProvider');
+  }
+  return ctx;
+}

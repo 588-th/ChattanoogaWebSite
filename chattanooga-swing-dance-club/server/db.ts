@@ -1,0 +1,1184 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import Database from 'better-sqlite3';
+import {
+  buildDefaultVenueMapUrl,
+  DEFAULT_DIRECTIONS,
+  DEFAULT_EVENTS,
+  DEFAULT_FAQ_ITEMS,
+  DEFAULT_GALLERY_ITEMS,
+  DEFAULT_PRICING_OPTIONS,
+  DEFAULT_SCHEDULE_SLOTS,
+  DEFAULT_SITE_CONFIG,
+  DEFAULT_SOCIAL_LINKS,
+  DEFAULT_VENUES,
+  normalizeHiddenSections,
+  type ClubEventRecord,
+  type DirectionRecord,
+  type FaqItemRecord,
+  type GalleryItemRecord,
+  type PricingOptionRecord,
+  type ReorderCollectionKey,
+  type ScheduleSlotRecord,
+  type SiteConfigData,
+  type SiteContentSnapshot,
+  type SocialLinkRecord,
+  type VenueRecord,
+} from '../src/data/cmsSchema.ts';
+import type { DayKey } from '../src/data/clubData.ts';
+import type { AdminRole } from './auth.ts';
+
+export interface AdminUserRecord {
+  id: string;
+  username: string;
+  displayName: string;
+  role: AdminRole;
+  passwordHash: string;
+  tokenVersion: number;
+  createdAt: string;
+  createdBy: string;
+  lastLoginAt: string | null;
+}
+
+export interface PublicAdminUser {
+  id: string;
+  username: string;
+  displayName: string;
+  role: AdminRole;
+  createdAt: string;
+  createdBy: string;
+  lastLoginAt: string | null;
+}
+
+export interface AuditLogEntry {
+  id: number;
+  createdAt: string;
+  actorId: string;
+  actorUsername: string;
+  actorRole: string;
+  action: string;
+  section: string;
+  targetId: string;
+  summary: string;
+}
+
+export interface ClubDatabase {
+  getFullContent(): SiteContentSnapshot;
+  saveSiteConfig(config: SiteConfigData): void;
+  upsertDirection(item: DirectionRecord): void;
+  deleteDirection(id: string): boolean;
+  upsertScheduleSlot(item: ScheduleSlotRecord): void;
+  deleteScheduleSlot(id: string): boolean;
+  upsertPricingOption(item: PricingOptionRecord): void;
+  deletePricingOption(id: string): boolean;
+  upsertVenue(item: VenueRecord): void;
+  deleteVenue(id: string): boolean;
+  upsertClubEvent(item: ClubEventRecord): void;
+  deleteClubEvent(id: string): boolean;
+  upsertGalleryItem(item: GalleryItemRecord): void;
+  deleteGalleryItem(id: string): boolean;
+  upsertFaqItem(item: FaqItemRecord): void;
+  deleteFaqItem(id: string): boolean;
+  upsertSocialLink(item: SocialLinkRecord): void;
+  deleteSocialLink(id: string): boolean;
+  reorderCollection(collection: ReorderCollectionKey, orderedIds: string[]): void;
+  restoreContentSnapshot(snapshot: SiteContentSnapshot): void;
+  resetToDefaults(): void;
+  hasOwnerUser(): boolean;
+  claimOwnerUser(input: {
+    id: string;
+    username: string;
+    displayName: string;
+    passwordHash: string;
+  }): boolean;
+  getAdminUserByUsername(username: string): AdminUserRecord | null;
+  getAdminUserById(id: string): AdminUserRecord | null;
+  listAdminUsers(): PublicAdminUser[];
+  createAdminUser(input: {
+    id: string;
+    username: string;
+    displayName: string;
+    passwordHash: string;
+    createdBy: string;
+  }): PublicAdminUser | null;
+  deleteAdminUser(id: string): { deleted: boolean; username?: string };
+  updateUserPassword(id: string, passwordHash: string): boolean;
+  touchUserLastLogin(id: string): void;
+  addAuditLog(entry: {
+    actorId: string;
+    actorUsername: string;
+    actorRole: string;
+    action: string;
+    section: string;
+    targetId?: string;
+    summary: string;
+  }): void;
+  listAuditLogs(options?: { limit?: number; actorUsername?: string; section?: string }): AuditLogEntry[];
+  close(): void;
+}
+
+export function createClubDatabase(dbPath: string): ClubDatabase {
+  if (dbPath !== ':memory:') {
+    const dir = path.dirname(path.resolve(dbPath));
+    fs.mkdirSync(dir, { recursive: true });
+  }
+
+  const db = new Database(dbPath);
+  if (dbPath !== ':memory:') {
+    db.pragma('journal_mode = WAL');
+  }
+  db.pragma('foreign_keys = ON');
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS site_config (
+      id TEXT PRIMARY KEY CHECK (id = 'main'),
+      name TEXT NOT NULL,
+      short_name TEXT NOT NULL,
+      city TEXT NOT NULL,
+      hero_eyebrow TEXT NOT NULL,
+      hero_description TEXT NOT NULL,
+      hero_image TEXT NOT NULL,
+      entry_phrase TEXT NOT NULL,
+      partner_phrase TEXT NOT NULL,
+      intake_description TEXT NOT NULL,
+      schedule_eyebrow TEXT NOT NULL,
+      schedule_description TEXT NOT NULL,
+      pricing_description TEXT NOT NULL,
+      venues_description TEXT NOT NULL,
+      events_description TEXT NOT NULL,
+      gallery_description TEXT NOT NULL,
+      faq_description TEXT NOT NULL,
+      footer_description TEXT NOT NULL,
+      footer_social_prompt TEXT NOT NULL,
+      vk_url TEXT NOT NULL,
+      telegram_url TEXT NOT NULL,
+      logo TEXT NOT NULL,
+      announcement_enabled INTEGER NOT NULL DEFAULT 0,
+      announcement_text TEXT NOT NULL DEFAULT '',
+      announcement_link_label TEXT NOT NULL DEFAULT '',
+      announcement_link_url TEXT NOT NULL DEFAULT '',
+      hidden_sections TEXT NOT NULL DEFAULT '[]',
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS directions (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      start_date TEXT NOT NULL,
+      description TEXT NOT NULL,
+      teacher_name TEXT NOT NULL,
+      teacher_role TEXT NOT NULL,
+      teacher_bio TEXT NOT NULL,
+      teacher_photo TEXT NOT NULL,
+      teacher_photo_position TEXT NOT NULL,
+      is_visible INTEGER NOT NULL DEFAULT 1,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS schedule_slots (
+      id TEXT PRIMARY KEY,
+      day TEXT NOT NULL,
+      hour TEXT NOT NULL,
+      title TEXT NOT NULL,
+      level TEXT NOT NULL,
+      teacher TEXT NOT NULL,
+      row_span INTEGER NOT NULL DEFAULT 1,
+      is_party INTEGER NOT NULL DEFAULT 0,
+      time_range TEXT NOT NULL DEFAULT '',
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS pricing_options (
+      id TEXT PRIMARY KEY,
+      title TEXT NOT NULL,
+      price_rub INTEGER NOT NULL,
+      price_formatted TEXT NOT NULL,
+      unit TEXT NOT NULL,
+      highlight TEXT NOT NULL DEFAULT '',
+      description TEXT NOT NULL,
+      is_highlighted INTEGER NOT NULL DEFAULT 0,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS venues (
+      id TEXT PRIMARY KEY,
+      address TEXT NOT NULL,
+      studio TEXT NOT NULL DEFAULT '',
+      days TEXT NOT NULL,
+      schedule_summary TEXT NOT NULL,
+      map_url TEXT NOT NULL DEFAULT '',
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS events (
+      id TEXT PRIMARY KEY,
+      scale TEXT NOT NULL,
+      cadence TEXT NOT NULL,
+      title TEXT NOT NULL,
+      description TEXT NOT NULL,
+      image TEXT NOT NULL,
+      image_fit TEXT NOT NULL DEFAULT 'cover',
+      image_position TEXT NOT NULL DEFAULT '',
+      is_visible INTEGER NOT NULL DEFAULT 1,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS gallery_items (
+      id TEXT PRIMARY KEY,
+      src TEXT NOT NULL,
+      alt TEXT NOT NULL,
+      caption TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      aspect TEXT NOT NULL DEFAULT 'wide',
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS faq_items (
+      id TEXT PRIMARY KEY,
+      question TEXT NOT NULL,
+      answer TEXT NOT NULL,
+      is_visible INTEGER NOT NULL DEFAULT 1,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS social_links (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      short_label TEXT NOT NULL,
+      url TEXT NOT NULL,
+      show_in_header INTEGER NOT NULL DEFAULT 0,
+      is_primary INTEGER NOT NULL DEFAULT 0,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS admin_auth (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      password_hash TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS admin_users (
+      id TEXT PRIMARY KEY,
+      username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+      display_name TEXT NOT NULL DEFAULT '',
+      role TEXT NOT NULL CHECK (role IN ('owner', 'admin')),
+      password_hash TEXT NOT NULL,
+      token_version INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL,
+      created_by TEXT NOT NULL DEFAULT '',
+      last_login_at TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS audit_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      created_at TEXT NOT NULL,
+      actor_id TEXT NOT NULL,
+      actor_username TEXT NOT NULL,
+      actor_role TEXT NOT NULL,
+      action TEXT NOT NULL,
+      section TEXT NOT NULL,
+      target_id TEXT NOT NULL DEFAULT '',
+      summary TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_audit_logs_created_at ON audit_logs (created_at DESC, id DESC);
+    CREATE INDEX IF NOT EXISTS idx_audit_logs_actor ON audit_logs (actor_username, id DESC);
+  `);
+
+  // Idempotent schema migrations for pre-existing local SQLite databases
+  const ensureColumn = (table: string, column: string, definition: string): boolean => {
+    const cols = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+    if (cols.some((c) => c.name === column)) return false;
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+    return true;
+  };
+
+  ensureColumn('site_config', 'announcement_enabled', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn('site_config', 'announcement_text', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn('site_config', 'announcement_link_label', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn('site_config', 'announcement_link_url', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn('site_config', 'hidden_sections', "TEXT NOT NULL DEFAULT '[]'");
+  ensureColumn('directions', 'is_visible', 'INTEGER NOT NULL DEFAULT 1');
+  const addedVenueMapUrl = ensureColumn('venues', 'map_url', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn('events', 'is_visible', 'INTEGER NOT NULL DEFAULT 1');
+  ensureColumn('faq_items', 'is_visible', 'INTEGER NOT NULL DEFAULT 1');
+
+  if (addedVenueMapUrl) {
+    const existingVenues = db
+      .prepare(`SELECT id, address FROM venues WHERE map_url = ''`)
+      .all() as Array<{ id: string; address: string }>;
+    const updateMapStmt = db.prepare(`UPDATE venues SET map_url = ? WHERE id = ?`);
+    for (const venue of existingVenues) {
+      updateMapStmt.run(buildDefaultVenueMapUrl(venue.address), venue.id);
+    }
+  }
+
+  const nowIso = () => new Date().toISOString();
+
+  const upsertSiteConfigStmt = db.prepare(`
+    INSERT INTO site_config (
+      id, name, short_name, city, hero_eyebrow, hero_description, hero_image,
+      entry_phrase, partner_phrase, intake_description, schedule_eyebrow,
+      schedule_description, pricing_description, venues_description,
+      events_description, gallery_description, faq_description,
+      footer_description, footer_social_prompt, vk_url, telegram_url, logo,
+      announcement_enabled, announcement_text, announcement_link_label, announcement_link_url,
+      hidden_sections, updated_at
+    ) VALUES (
+      'main', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+    )
+    ON CONFLICT(id) DO UPDATE SET
+      name = excluded.name,
+      short_name = excluded.short_name,
+      city = excluded.city,
+      hero_eyebrow = excluded.hero_eyebrow,
+      hero_description = excluded.hero_description,
+      hero_image = excluded.hero_image,
+      entry_phrase = excluded.entry_phrase,
+      partner_phrase = excluded.partner_phrase,
+      intake_description = excluded.intake_description,
+      schedule_eyebrow = excluded.schedule_eyebrow,
+      schedule_description = excluded.schedule_description,
+      pricing_description = excluded.pricing_description,
+      venues_description = excluded.venues_description,
+      events_description = excluded.events_description,
+      gallery_description = excluded.gallery_description,
+      faq_description = excluded.faq_description,
+      footer_description = excluded.footer_description,
+      footer_social_prompt = excluded.footer_social_prompt,
+      vk_url = excluded.vk_url,
+      telegram_url = excluded.telegram_url,
+      logo = excluded.logo,
+      announcement_enabled = excluded.announcement_enabled,
+      announcement_text = excluded.announcement_text,
+      announcement_link_label = excluded.announcement_link_label,
+      announcement_link_url = excluded.announcement_link_url,
+      hidden_sections = excluded.hidden_sections,
+      updated_at = excluded.updated_at
+  `);
+
+  const upsertDirectionStmt = db.prepare(`
+    INSERT INTO directions (
+      id, name, start_date, description, teacher_name, teacher_role,
+      teacher_bio, teacher_photo, teacher_photo_position, is_visible, sort_order, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET
+      name = excluded.name,
+      start_date = excluded.start_date,
+      description = excluded.description,
+      teacher_name = excluded.teacher_name,
+      teacher_role = excluded.teacher_role,
+      teacher_bio = excluded.teacher_bio,
+      teacher_photo = excluded.teacher_photo,
+      teacher_photo_position = excluded.teacher_photo_position,
+      is_visible = excluded.is_visible,
+      sort_order = excluded.sort_order,
+      updated_at = excluded.updated_at
+  `);
+
+  const upsertScheduleStmt = db.prepare(`
+    INSERT INTO schedule_slots (
+      id, day, hour, title, level, teacher, row_span, is_party, time_range, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET
+      day = excluded.day,
+      hour = excluded.hour,
+      title = excluded.title,
+      level = excluded.level,
+      teacher = excluded.teacher,
+      row_span = excluded.row_span,
+      is_party = excluded.is_party,
+      time_range = excluded.time_range,
+      updated_at = excluded.updated_at
+  `);
+
+  const upsertPricingStmt = db.prepare(`
+    INSERT INTO pricing_options (
+      id, title, price_rub, price_formatted, unit, highlight, description,
+      is_highlighted, sort_order, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET
+      title = excluded.title,
+      price_rub = excluded.price_rub,
+      price_formatted = excluded.price_formatted,
+      unit = excluded.unit,
+      highlight = excluded.highlight,
+      description = excluded.description,
+      is_highlighted = excluded.is_highlighted,
+      sort_order = excluded.sort_order,
+      updated_at = excluded.updated_at
+  `);
+
+  const upsertVenueStmt = db.prepare(`
+    INSERT INTO venues (
+      id, address, studio, days, schedule_summary, map_url, sort_order, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET
+      address = excluded.address,
+      studio = excluded.studio,
+      days = excluded.days,
+      schedule_summary = excluded.schedule_summary,
+      map_url = excluded.map_url,
+      sort_order = excluded.sort_order,
+      updated_at = excluded.updated_at
+  `);
+
+  const upsertEventStmt = db.prepare(`
+    INSERT INTO events (
+      id, scale, cadence, title, description, image, image_fit, image_position,
+      is_visible, sort_order, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET
+      scale = excluded.scale,
+      cadence = excluded.cadence,
+      title = excluded.title,
+      description = excluded.description,
+      image = excluded.image,
+      image_fit = excluded.image_fit,
+      image_position = excluded.image_position,
+      is_visible = excluded.is_visible,
+      sort_order = excluded.sort_order,
+      updated_at = excluded.updated_at
+  `);
+
+  const upsertGalleryStmt = db.prepare(`
+    INSERT INTO gallery_items (
+      id, src, alt, caption, kind, aspect, sort_order, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET
+      src = excluded.src,
+      alt = excluded.alt,
+      caption = excluded.caption,
+      kind = excluded.kind,
+      aspect = excluded.aspect,
+      sort_order = excluded.sort_order,
+      updated_at = excluded.updated_at
+  `);
+
+  const upsertFaqStmt = db.prepare(`
+    INSERT INTO faq_items (
+      id, question, answer, is_visible, sort_order, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET
+      question = excluded.question,
+      answer = excluded.answer,
+      is_visible = excluded.is_visible,
+      sort_order = excluded.sort_order,
+      updated_at = excluded.updated_at
+  `);
+
+  const upsertSocialLinkStmt = db.prepare(`
+    INSERT INTO social_links (
+      id, name, short_label, url, show_in_header, is_primary, sort_order, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET
+      name = excluded.name,
+      short_label = excluded.short_label,
+      url = excluded.url,
+      show_in_header = excluded.show_in_header,
+      is_primary = excluded.is_primary,
+      sort_order = excluded.sort_order,
+      updated_at = excluded.updated_at
+  `);
+
+  const reorderStmts: Record<ReorderCollectionKey, Database.Statement> = {
+    directions: db.prepare(`UPDATE directions SET sort_order = ?, updated_at = ? WHERE id = ?`),
+    pricing: db.prepare(`UPDATE pricing_options SET sort_order = ?, updated_at = ? WHERE id = ?`),
+    venues: db.prepare(`UPDATE venues SET sort_order = ?, updated_at = ? WHERE id = ?`),
+    events: db.prepare(`UPDATE events SET sort_order = ?, updated_at = ? WHERE id = ?`),
+    gallery: db.prepare(`UPDATE gallery_items SET sort_order = ?, updated_at = ? WHERE id = ?`),
+    faq: db.prepare(`UPDATE faq_items SET sort_order = ?, updated_at = ? WHERE id = ?`),
+    'social-links': db.prepare(
+      `UPDATE social_links SET sort_order = ?, updated_at = ? WHERE id = ?`,
+    ),
+  };
+
+  const saveSiteConfig = (config: SiteConfigData) => {
+    upsertSiteConfigStmt.run(
+      config.name,
+      config.shortName,
+      config.city,
+      config.heroEyebrow,
+      config.heroDescription,
+      config.heroImage,
+      config.entryPhrase,
+      config.partnerPhrase,
+      config.intakeDescription,
+      config.scheduleEyebrow,
+      config.scheduleDescription,
+      config.pricingDescription,
+      config.venuesDescription,
+      config.eventsDescription,
+      config.galleryDescription,
+      config.faqDescription,
+      config.footerDescription,
+      config.footerSocialPrompt,
+      config.vkUrl,
+      config.telegramUrl,
+      config.logo,
+      config.announcementEnabled ? 1 : 0,
+      config.announcementText ?? '',
+      config.announcementLinkLabel ?? '',
+      config.announcementLinkUrl ?? '',
+      JSON.stringify(normalizeHiddenSections(config.hiddenSections)),
+      nowIso(),
+    );
+  };
+
+  const upsertDirection = (item: DirectionRecord) => {
+    upsertDirectionStmt.run(
+      item.id,
+      item.name,
+      item.startDate,
+      item.description,
+      item.teacherName,
+      item.teacherRole,
+      item.teacherBio,
+      item.teacherPhoto,
+      item.teacherPhotoPosition,
+      item.isVisible !== false ? 1 : 0,
+      item.order,
+      nowIso(),
+    );
+  };
+
+  const upsertScheduleSlot = (item: ScheduleSlotRecord) => {
+    upsertScheduleStmt.run(
+      item.id,
+      item.day,
+      item.hour,
+      item.title,
+      item.level,
+      item.teacher,
+      item.rowSpan,
+      item.isParty ? 1 : 0,
+      item.timeRange,
+      nowIso(),
+    );
+  };
+
+  const upsertPricingOption = (item: PricingOptionRecord) => {
+    upsertPricingStmt.run(
+      item.id,
+      item.title,
+      item.priceRub,
+      item.priceFormatted,
+      item.unit,
+      item.highlight,
+      item.description,
+      item.isHighlighted ? 1 : 0,
+      item.order,
+      nowIso(),
+    );
+  };
+
+  const upsertVenue = (item: VenueRecord) => {
+    upsertVenueStmt.run(
+      item.id,
+      item.address,
+      item.studio,
+      item.days,
+      item.scheduleSummary,
+      (item.mapUrl ?? '').trim(),
+      item.order,
+      nowIso(),
+    );
+  };
+
+  const upsertClubEvent = (item: ClubEventRecord) => {
+    upsertEventStmt.run(
+      item.id,
+      item.scale,
+      item.cadence,
+      item.title,
+      item.description,
+      item.image,
+      item.imageFit,
+      item.imagePosition,
+      item.isVisible !== false ? 1 : 0,
+      item.order,
+      nowIso(),
+    );
+  };
+
+  const upsertGalleryItem = (item: GalleryItemRecord) => {
+    upsertGalleryStmt.run(
+      item.id,
+      item.src,
+      item.alt,
+      item.caption,
+      item.kind,
+      item.aspect,
+      item.order,
+      nowIso(),
+    );
+  };
+
+  const upsertFaqItem = (item: FaqItemRecord) => {
+    upsertFaqStmt.run(
+      item.id,
+      item.question,
+      item.answer,
+      item.isVisible !== false ? 1 : 0,
+      item.order,
+      nowIso(),
+    );
+  };
+
+  const upsertSocialLink = (item: SocialLinkRecord) => {
+    const ts = nowIso();
+    upsertSocialLinkStmt.run(
+      item.id,
+      item.name,
+      item.shortLabel,
+      item.url,
+      item.showInHeader ? 1 : 0,
+      item.isPrimary ? 1 : 0,
+      item.order,
+      ts,
+    );
+    // Keep site_config vk_url / telegram_url synchronized when editing vk or telegram rows
+    if (item.id === 'vk') {
+      db.prepare(`UPDATE site_config SET vk_url = ?, updated_at = ? WHERE id = 'main'`).run(
+        item.url,
+        ts,
+      );
+    } else if (item.id === 'telegram') {
+      db.prepare(`UPDATE site_config SET telegram_url = ?, updated_at = ? WHERE id = 'main'`).run(
+        item.url,
+        ts,
+      );
+    }
+  };
+
+  const reorderTx = db.transaction((collection: ReorderCollectionKey, orderedIds: string[]) => {
+    const stmt = reorderStmts[collection];
+    const ts = nowIso();
+    orderedIds.forEach((id, index) => {
+      stmt.run(index, ts, id);
+    });
+  });
+
+  const applySnapshotTx = db.transaction((snapshot: SiteContentSnapshot) => {
+    db.prepare('DELETE FROM directions').run();
+    db.prepare('DELETE FROM schedule_slots').run();
+    db.prepare('DELETE FROM pricing_options').run();
+    db.prepare('DELETE FROM venues').run();
+    db.prepare('DELETE FROM events').run();
+    db.prepare('DELETE FROM gallery_items').run();
+    db.prepare('DELETE FROM faq_items').run();
+    db.prepare('DELETE FROM social_links').run();
+
+    saveSiteConfig(snapshot.siteConfig);
+    for (const d of snapshot.directions) upsertDirection(d);
+    for (const s of snapshot.scheduleSlots) upsertScheduleSlot(s);
+    for (const p of snapshot.pricingOptions) upsertPricingOption(p);
+    for (const v of snapshot.venues) upsertVenue(v);
+    for (const e of snapshot.events) upsertClubEvent(e);
+    for (const g of snapshot.galleryItems) upsertGalleryItem(g);
+    for (const f of snapshot.faqItems) upsertFaqItem(f);
+    for (const sl of snapshot.socialLinks) upsertSocialLink(sl);
+  });
+
+  const seedDefaultsTx = () => {
+    applySnapshotTx({
+      siteConfig: DEFAULT_SITE_CONFIG,
+      directions: DEFAULT_DIRECTIONS,
+      scheduleSlots: DEFAULT_SCHEDULE_SLOTS,
+      pricingOptions: DEFAULT_PRICING_OPTIONS,
+      venues: DEFAULT_VENUES,
+      events: DEFAULT_EVENTS,
+      galleryItems: DEFAULT_GALLERY_ITEMS,
+      faqItems: DEFAULT_FAQ_ITEMS,
+      socialLinks: DEFAULT_SOCIAL_LINKS,
+    });
+  };
+
+  // Auto-seed on initial empty database
+  const existingConfig = db
+    .prepare(`SELECT id, vk_url, telegram_url FROM site_config WHERE id = 'main'`)
+    .get() as { id: string; vk_url?: string; telegram_url?: string } | undefined;
+  if (!existingConfig) {
+    seedDefaultsTx();
+  } else {
+    // Seamless upgrade for existing SQLite databases created before social_links existed
+    const socialCount = (
+      db.prepare(`SELECT COUNT(*) as cnt FROM social_links`).get() as { cnt: number }
+    ).cnt;
+    if (socialCount === 0) {
+      for (const sl of DEFAULT_SOCIAL_LINKS) {
+        const syncedUrl =
+          sl.id === 'vk' && existingConfig.vk_url
+            ? existingConfig.vk_url
+            : sl.id === 'telegram' && existingConfig.telegram_url
+              ? existingConfig.telegram_url
+              : sl.url;
+        upsertSocialLink({ ...sl, url: syncedUrl });
+      }
+    }
+  }
+
+  // Seamless migration from single-password admin_auth table to multi-user admin_users table
+  const userCount = (
+    db.prepare(`SELECT COUNT(*) as cnt FROM admin_users`).get() as { cnt: number }
+  ).cnt;
+  if (userCount === 0) {
+    const legacy = db
+      .prepare(`SELECT password_hash, updated_at FROM admin_auth WHERE id = 1`)
+      .get() as { password_hash: string; updated_at: string } | undefined;
+    if (legacy) {
+      db.prepare(
+        `INSERT OR IGNORE INTO admin_users (
+          id, username, display_name, role, password_hash, token_version, created_at, created_by
+        ) VALUES ('owner-legacy', 'owner', 'Владелец', 'owner', ?, 1, ?, 'migration')`,
+      ).run(legacy.password_hash, legacy.updated_at || nowIso());
+    }
+  }
+
+  const mapAdminUserRow = (row: Record<string, unknown>): AdminUserRecord => ({
+    id: String(row.id),
+    username: String(row.username),
+    displayName: String(row.display_name ?? ''),
+    role: row.role === 'owner' ? 'owner' : 'admin',
+    passwordHash: String(row.password_hash),
+    tokenVersion: Number(row.token_version ?? 1),
+    createdAt: String(row.created_at),
+    createdBy: String(row.created_by ?? ''),
+    lastLoginAt: row.last_login_at ? String(row.last_login_at) : null,
+  });
+
+  const toPublicUser = (u: AdminUserRecord): PublicAdminUser => ({
+    id: u.id,
+    username: u.username,
+    displayName: u.displayName,
+    role: u.role,
+    createdAt: u.createdAt,
+    createdBy: u.createdBy,
+    lastLoginAt: u.lastLoginAt,
+  });
+
+  const claimOwnerTx = db.transaction(
+    (input: { id: string; username: string; displayName: string; passwordHash: string }) => {
+      const ownerRow = db
+        .prepare(`SELECT COUNT(*) as cnt FROM admin_users WHERE role = 'owner'`)
+        .get() as { cnt: number };
+      if (ownerRow.cnt > 0) return false;
+      const result = db
+        .prepare(
+          `INSERT OR IGNORE INTO admin_users (
+            id, username, display_name, role, password_hash, token_version, created_at, created_by, last_login_at
+          ) VALUES (?, ?, ?, 'owner', ?, 1, ?, 'setup', ?)`,
+        )
+        .run(
+          input.id,
+          input.username,
+          input.displayName,
+          input.passwordHash,
+          nowIso(),
+          nowIso(),
+        );
+      return result.changes === 1;
+    },
+  );
+
+  return {
+    getFullContent(): SiteContentSnapshot {
+      const cfgRow = db
+        .prepare(`SELECT * FROM site_config WHERE id = 'main'`)
+        .get() as Record<string, string | number> | undefined;
+
+      const siteConfig: SiteConfigData = cfgRow
+        ? {
+            name: String(cfgRow.name),
+            shortName: String(cfgRow.short_name),
+            city: String(cfgRow.city),
+            heroEyebrow: String(cfgRow.hero_eyebrow),
+            heroDescription: String(cfgRow.hero_description),
+            heroImage: String(cfgRow.hero_image),
+            entryPhrase: String(cfgRow.entry_phrase),
+            partnerPhrase: String(cfgRow.partner_phrase),
+            intakeDescription: String(cfgRow.intake_description),
+            scheduleEyebrow: String(cfgRow.schedule_eyebrow),
+            scheduleDescription: String(cfgRow.schedule_description),
+            pricingDescription: String(cfgRow.pricing_description),
+            venuesDescription: String(cfgRow.venues_description),
+            eventsDescription: String(cfgRow.events_description),
+            galleryDescription: String(cfgRow.gallery_description),
+            faqDescription: String(cfgRow.faq_description),
+            footerDescription: String(cfgRow.footer_description),
+            footerSocialPrompt: String(cfgRow.footer_social_prompt),
+            vkUrl: String(cfgRow.vk_url),
+            telegramUrl: String(cfgRow.telegram_url),
+            logo: String(cfgRow.logo),
+            announcementEnabled: Boolean(cfgRow.announcement_enabled),
+            announcementText: String(cfgRow.announcement_text ?? ''),
+            announcementLinkLabel: String(cfgRow.announcement_link_label ?? ''),
+            announcementLinkUrl: String(cfgRow.announcement_link_url ?? ''),
+            hiddenSections: (() => {
+              try {
+                return normalizeHiddenSections(JSON.parse(String(cfgRow.hidden_sections ?? '[]')));
+              } catch {
+                return [];
+              }
+            })(),
+          }
+        : DEFAULT_SITE_CONFIG;
+
+      const directions = (
+        db.prepare(`SELECT * FROM directions ORDER BY sort_order ASC, id ASC`).all() as Record<
+          string,
+          string | number
+        >[]
+      ).map((r) => ({
+        id: String(r.id),
+        name: String(r.name),
+        startDate: String(r.start_date),
+        description: String(r.description),
+        teacherName: String(r.teacher_name),
+        teacherRole: String(r.teacher_role),
+        teacherBio: String(r.teacher_bio),
+        teacherPhoto: String(r.teacher_photo),
+        teacherPhotoPosition: String(r.teacher_photo_position),
+        isVisible: r.is_visible === undefined ? true : Boolean(r.is_visible),
+        order: Number(r.sort_order),
+      }));
+
+      const scheduleSlots = (
+        db.prepare(`SELECT * FROM schedule_slots ORDER BY hour ASC, day ASC`).all() as Record<
+          string,
+          string | number
+        >[]
+      ).map((r) => ({
+        id: String(r.id),
+        day: String(r.day) as DayKey,
+        hour: String(r.hour) as ScheduleSlotRecord['hour'],
+        title: String(r.title),
+        level: String(r.level),
+        teacher: String(r.teacher),
+        rowSpan: Number(r.row_span),
+        isParty: Boolean(r.is_party),
+        timeRange: String(r.time_range),
+      }));
+
+      const pricingOptions = (
+        db.prepare(`SELECT * FROM pricing_options ORDER BY sort_order ASC, id ASC`).all() as Record<
+          string,
+          string | number
+        >[]
+      ).map((r) => ({
+        id: String(r.id),
+        title: String(r.title),
+        priceRub: Number(r.price_rub),
+        priceFormatted: String(r.price_formatted),
+        unit: String(r.unit),
+        highlight: String(r.highlight),
+        description: String(r.description),
+        isHighlighted: Boolean(r.is_highlighted),
+        order: Number(r.sort_order),
+      }));
+
+      const venues = (
+        db.prepare(`SELECT * FROM venues ORDER BY sort_order ASC, id ASC`).all() as Record<
+          string,
+          string | number
+        >[]
+      ).map((r) => ({
+        id: String(r.id),
+        address: String(r.address),
+        studio: String(r.studio),
+        days: String(r.days),
+        scheduleSummary: String(r.schedule_summary),
+        mapUrl: String(r.map_url ?? ''),
+        order: Number(r.sort_order),
+      }));
+
+      const events = (
+        db.prepare(`SELECT * FROM events ORDER BY sort_order ASC, id ASC`).all() as Record<
+          string,
+          string | number
+        >[]
+      ).map((r) => ({
+        id: String(r.id),
+        scale: String(r.scale) as ClubEventRecord['scale'],
+        cadence: String(r.cadence),
+        title: String(r.title),
+        description: String(r.description),
+        image: String(r.image),
+        imageFit: String(r.image_fit) as ClubEventRecord['imageFit'],
+        imagePosition: String(r.image_position),
+        isVisible: r.is_visible === undefined ? true : Boolean(r.is_visible),
+        order: Number(r.sort_order),
+      }));
+
+      const galleryItems = (
+        db.prepare(`SELECT * FROM gallery_items ORDER BY sort_order ASC, id ASC`).all() as Record<
+          string,
+          string | number
+        >[]
+      ).map((r) => ({
+        id: String(r.id),
+        src: String(r.src),
+        alt: String(r.alt),
+        caption: String(r.caption),
+        kind: String(r.kind) as GalleryItemRecord['kind'],
+        aspect: String(r.aspect) as GalleryItemRecord['aspect'],
+        order: Number(r.sort_order),
+      }));
+
+      const faqItems = (
+        db.prepare(`SELECT * FROM faq_items ORDER BY sort_order ASC, id ASC`).all() as Record<
+          string,
+          string | number
+        >[]
+      ).map((r) => ({
+        id: String(r.id),
+        question: String(r.question),
+        answer: String(r.answer),
+        isVisible: r.is_visible === undefined ? true : Boolean(r.is_visible),
+        order: Number(r.sort_order),
+      }));
+
+      const socialLinks = (
+        db.prepare(`SELECT * FROM social_links ORDER BY sort_order ASC, id ASC`).all() as Record<
+          string,
+          string | number
+        >[]
+      ).map((r) => ({
+        id: String(r.id),
+        name: String(r.name),
+        shortLabel: String(r.short_label),
+        url: String(r.url),
+        showInHeader: Boolean(r.show_in_header),
+        isPrimary: Boolean(r.is_primary),
+        order: Number(r.sort_order),
+      }));
+
+      return {
+        siteConfig,
+        directions,
+        scheduleSlots,
+        pricingOptions,
+        venues,
+        events,
+        galleryItems,
+        faqItems,
+        socialLinks,
+      };
+    },
+
+    saveSiteConfig(config: SiteConfigData) {
+      saveSiteConfig(config);
+      // Keep default vk / telegram social_links synchronized if siteConfig URLs were edited
+      const ts = nowIso();
+      db.prepare(`UPDATE social_links SET url = ?, updated_at = ? WHERE id = 'vk'`).run(
+        config.vkUrl,
+        ts,
+      );
+      db.prepare(`UPDATE social_links SET url = ?, updated_at = ? WHERE id = 'telegram'`).run(
+        config.telegramUrl,
+        ts,
+      );
+    },
+    upsertDirection,
+    deleteDirection(id: string): boolean {
+      return db.prepare(`DELETE FROM directions WHERE id = ?`).run(id).changes > 0;
+    },
+    upsertScheduleSlot,
+    deleteScheduleSlot(id: string): boolean {
+      return db.prepare(`DELETE FROM schedule_slots WHERE id = ?`).run(id).changes > 0;
+    },
+    upsertPricingOption,
+    deletePricingOption(id: string): boolean {
+      return db.prepare(`DELETE FROM pricing_options WHERE id = ?`).run(id).changes > 0;
+    },
+    upsertVenue,
+    deleteVenue(id: string): boolean {
+      return db.prepare(`DELETE FROM venues WHERE id = ?`).run(id).changes > 0;
+    },
+    upsertClubEvent,
+    deleteClubEvent(id: string): boolean {
+      return db.prepare(`DELETE FROM events WHERE id = ?`).run(id).changes > 0;
+    },
+    upsertGalleryItem,
+    deleteGalleryItem(id: string): boolean {
+      return db.prepare(`DELETE FROM gallery_items WHERE id = ?`).run(id).changes > 0;
+    },
+    upsertFaqItem,
+    deleteFaqItem(id: string): boolean {
+      return db.prepare(`DELETE FROM faq_items WHERE id = ?`).run(id).changes > 0;
+    },
+    upsertSocialLink,
+    deleteSocialLink(id: string): boolean {
+      return db.prepare(`DELETE FROM social_links WHERE id = ?`).run(id).changes > 0;
+    },
+    reorderCollection(collection: ReorderCollectionKey, orderedIds: string[]): void {
+      reorderTx(collection, orderedIds);
+    },
+    restoreContentSnapshot(snapshot: SiteContentSnapshot): void {
+      applySnapshotTx(snapshot);
+    },
+    resetToDefaults(): void {
+      seedDefaultsTx();
+    },
+
+    hasOwnerUser(): boolean {
+      const row = db
+        .prepare(`SELECT COUNT(*) as cnt FROM admin_users WHERE role = 'owner'`)
+        .get() as { cnt: number };
+      return row.cnt > 0;
+    },
+
+    claimOwnerUser(input: {
+      id: string;
+      username: string;
+      displayName: string;
+      passwordHash: string;
+    }): boolean {
+      return claimOwnerTx(input);
+    },
+
+    getAdminUserByUsername(username: string): AdminUserRecord | null {
+      const row = db
+        .prepare(`SELECT * FROM admin_users WHERE username = ? COLLATE NOCASE`)
+        .get(username) as Record<string, unknown> | undefined;
+      return row ? mapAdminUserRow(row) : null;
+    },
+
+    getAdminUserById(id: string): AdminUserRecord | null {
+      const row = db
+        .prepare(`SELECT * FROM admin_users WHERE id = ?`)
+        .get(id) as Record<string, unknown> | undefined;
+      return row ? mapAdminUserRow(row) : null;
+    },
+
+    listAdminUsers(): PublicAdminUser[] {
+      const rows = db
+        .prepare(
+          `SELECT * FROM admin_users ORDER BY CASE WHEN role = 'owner' THEN 0 ELSE 1 END, created_at ASC`,
+        )
+        .all() as Record<string, unknown>[];
+      return rows.map((r) => toPublicUser(mapAdminUserRow(r)));
+    },
+
+    createAdminUser(input: {
+      id: string;
+      username: string;
+      displayName: string;
+      passwordHash: string;
+      createdBy: string;
+    }): PublicAdminUser | null {
+      const ts = nowIso();
+      const result = db
+        .prepare(
+          `INSERT OR IGNORE INTO admin_users (
+            id, username, display_name, role, password_hash, token_version, created_at, created_by
+          ) VALUES (?, ?, ?, 'admin', ?, 1, ?, ?)`,
+        )
+        .run(input.id, input.username, input.displayName, input.passwordHash, ts, input.createdBy);
+      if (result.changes !== 1) return null;
+      const created = db
+        .prepare(`SELECT * FROM admin_users WHERE id = ?`)
+        .get(input.id) as Record<string, unknown> | undefined;
+      return created ? toPublicUser(mapAdminUserRow(created)) : null;
+    },
+
+    deleteAdminUser(id: string): { deleted: boolean; username?: string } {
+      const existing = db
+        .prepare(`SELECT id, username, role FROM admin_users WHERE id = ?`)
+        .get(id) as { id: string; username: string; role: string } | undefined;
+      if (!existing || existing.role === 'owner') {
+        return { deleted: false };
+      }
+      const result = db
+        .prepare(`DELETE FROM admin_users WHERE id = ? AND role = 'admin'`)
+        .run(id);
+      return { deleted: result.changes === 1, username: existing.username };
+    },
+
+    updateUserPassword(id: string, passwordHash: string): boolean {
+      const result = db
+        .prepare(
+          `UPDATE admin_users SET password_hash = ?, token_version = token_version + 1 WHERE id = ?`,
+        )
+        .run(passwordHash, id);
+      return result.changes === 1;
+    },
+
+    touchUserLastLogin(id: string): void {
+      db.prepare(`UPDATE admin_users SET last_login_at = ? WHERE id = ?`).run(nowIso(), id);
+    },
+
+    addAuditLog(entry: {
+      actorId: string;
+      actorUsername: string;
+      actorRole: string;
+      action: string;
+      section: string;
+      targetId?: string;
+      summary: string;
+    }): void {
+      db.prepare(
+        `INSERT INTO audit_logs (
+          created_at, actor_id, actor_username, actor_role, action, section, target_id, summary
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run(
+        nowIso(),
+        entry.actorId,
+        entry.actorUsername,
+        entry.actorRole,
+        entry.action,
+        entry.section,
+        entry.targetId ?? '',
+        entry.summary,
+      );
+    },
+
+    listAuditLogs(options?: {
+      limit?: number;
+      actorUsername?: string;
+      section?: string;
+    }): AuditLogEntry[] {
+      const limit = Math.min(Math.max(Number(options?.limit ?? 200), 1), 500);
+      const actorUsername = options?.actorUsername?.trim();
+      const section = options?.section?.trim();
+      const conditions: string[] = [];
+      const params: Array<string | number> = [];
+      if (actorUsername) {
+        conditions.push(`actor_username = ? COLLATE NOCASE`);
+        params.push(actorUsername);
+      }
+      if (section) {
+        conditions.push(`section = ?`);
+        params.push(section);
+      }
+      const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+      params.push(limit);
+      const rows = db
+        .prepare(`SELECT * FROM audit_logs ${whereClause} ORDER BY id DESC LIMIT ?`)
+        .all(...params) as Record<string, unknown>[];
+
+      return rows.map((r) => ({
+        id: Number(r.id),
+        createdAt: String(r.created_at),
+        actorId: String(r.actor_id),
+        actorUsername: String(r.actor_username),
+        actorRole: String(r.actor_role),
+        action: String(r.action),
+        section: String(r.section),
+        targetId: String(r.target_id ?? ''),
+        summary: String(r.summary),
+      }));
+    },
+
+    close(): void {
+      db.close();
+    },
+  };
+}

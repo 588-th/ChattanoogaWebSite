@@ -1,0 +1,44 @@
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { SiteContentProvider, useSiteContent } from './context/SiteContentContext';
+import { Header } from './components/Header';
+import { HeroSection } from './components/HeroSection';
+import { DirectionsSection } from './components/DirectionsSection';
+import { ScheduleSection } from './components/ScheduleSection';
+import { VenuesSection } from './components/VenuesSection';
+import { EventsCarousel } from './components/EventsCarousel';
+import { GallerySection } from './components/GallerySection';
+import { FaqSection } from './components/FaqSection';
+import { FooterSection } from './components/FooterSection';
+import { AdminPanel } from './components/AdminPanel';
+
+function PageContent() {
+  const { content } = useSiteContent();
+  const hidden = new Set(content.siteConfig.hiddenSections ?? []);
+
+  return (
+    <div className="min-h-screen bg-[#F5EFE4] text-[#231B15]">
+      <Header />
+      <main>
+        <HeroSection />
+        {!hidden.has('intake') && <DirectionsSection />}
+        {!hidden.has('schedule') && <ScheduleSection />}
+        {!hidden.has('venues') && <VenuesSection />}
+        {!hidden.has('events') && <EventsCarousel />}
+        {!hidden.has('gallery') && <GallerySection />}
+        {!hidden.has('faq') && <FaqSection />}
+      </main>
+      <FooterSection />
+      <AdminPanel />
+    </div>
+  );
+}
+
+export default function App() {
+  return (
+    <ErrorBoundary>
+      <SiteContentProvider>
+        <PageContent />
+      </SiteContentProvider>
+    </ErrorBoundary>
+  );
+}

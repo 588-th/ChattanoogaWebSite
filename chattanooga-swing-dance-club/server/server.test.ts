@@ -1,0 +1,739 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import type { AddressInfo } from 'node:net';
+import {
+  hashPassword,
+  normalizeUsername,
+  signSessionToken,
+  validatePasswordStrength,
+  validateUsername,
+  verifyEnvPassword,
+  verifyPassword,
+  verifySessionToken,
+} from './auth.ts';
+import {
+  isSafeUploadFilename,
+  parseAndValidateImageUpload,
+  resolveConfinedUploadPath,
+} from './uploads.ts';
+import { createClubDatabase } from './db.ts';
+import { createApiApp } from '../server.ts';
+import { DEFAULT_SITE_CONTENT, isValidMediaUrl } from '../src/data/cmsSchema.ts';
+
+test('scrypt password hashing and username/password validation work reliably', () => {
+  const hash = hashPassword('swing-perm-2026');
+  assert.ok(hash.startsWith('scrypt$'));
+  assert.equal(verifyPassword('swing-perm-2026', hash), true);
+  assert.equal(verifyPassword('wrong-password', hash), false);
+  assert.equal(verifyPassword('swing-perm-2026', 'malformed'), false);
+  assert.equal(verifyEnvPassword('secret123', 'secret123'), true);
+  assert.equal(verifyEnvPassword('secret12', 'secret123'), false);
+  assert.notEqual(validatePasswordStrength('12345'), null);
+  assert.equal(validatePasswordStrength('123456'), null);
+
+  assert.equal(normalizeUsername('  Evgeny_Perm '), 'evgeny_perm');
+  assert.equal(validateUsername('evgeny'), null);
+  assert.equal(validateUsername('anna.o-2'), null);
+  assert.notEqual(validateUsername('ab'), null);
+  assert.notEqual(validateUsername('bad user'), null);
+  assert.notEqual(validateUsername('админ'), null);
+});
+
+test('signed Bearer session tokens include role & tokenVersion and reject tampering, expiry, and revocation', () => {
+  const secret = crypto.randomBytes(32);
+  const revoked = new Set<string>();
+  const now = 1_700_000_000_000;
+
+  const { token } = signSessionToken(
+    secret,
+    { userId: 'owner-1', username: 'owner', role: 'owner', tokenVersion: 2 },
+    now,
+  );
+  const verified = verifySessionToken(token, secret, revoked, now + 1000);
+  assert.ok(verified);
+  assert.equal(verified.sub, 'owner-1');
+  assert.equal(verified.username, 'owner');
+  assert.equal(verified.role, 'owner');
+  assert.equal(verified.tv, 2);
+
+  // Tampered token rejected
+  assert.equal(verifySessionToken(`${token}x`, secret, revoked, now + 1000), null);
+
+  // Wrong secret rejected
+  assert.equal(verifySessionToken(token, crypto.randomBytes(32), revoked, now + 1000), null);
+
+  // Expired token rejected
+  assert.equal(verifySessionToken(token, secret, revoked, now + 48 * 3600 * 1000), null);
+
+  // Revoked token rejected
+  revoked.add(verified.jti);
+  assert.equal(verifySessionToken(token, secret, revoked, now + 1000), null);
+});
+
+test('SQLite database auto-seeds defaults, enforces atomic owner claim, protects owner from deletion, and stores audit logs', () => {
+  const db = createClubDatabase(':memory:');
+  try {
+    const initial = db.getFullContent();
+    assert.equal(initial.siteConfig.name, DEFAULT_SITE_CONTENT.siteConfig.name);
+    assert.equal(initial.directions.length, 3);
+    assert.equal(initial.pricingOptions.length, 0);
+    assert.equal(initial.venues.length, 3);
+    assert.equal(initial.scheduleSlots.length, DEFAULT_SITE_CONTENT.scheduleSlots.length);
+
+    // Update direction & restore defaults
+    db.upsertDirection({
+      ...initial.directions[0],
+      startDate: '15 января',
+    });
+    assert.equal(db.getFullContent().directions[0].startDate, '15 января');
+
+    db.resetToDefaults();
+    assert.equal(db.getFullContent().directions[0].startDate, DEFAULT_SITE_CONTENT.directions[0].startDate);
+
+    // Atomic owner claim: only first owner succeeds
+    assert.equal(db.hasOwnerUser(), false);
+    assert.equal(
+      db.claimOwnerUser({
+        id: 'owner-1',
+        username: 'boss',
+        displayName: 'Владелец',
+        passwordHash: hashPassword('first-pass'),
+      }),
+      true,
+    );
+    assert.equal(
+      db.claimOwnerUser({
+        id: 'owner-2',
+        username: 'attacker',
+        displayName: 'Attacker',
+        passwordHash: hashPassword('second-pass'),
+      }),
+      false,
+    );
+    assert.equal(db.hasOwnerUser(), true);
+
+    // Owner cannot be deleted via deleteAdminUser
+    assert.equal(db.deleteAdminUser('owner-1').deleted, false);
+
+    // Create & delete regular admin
+    const created = db.createAdminUser({
+      id: 'adm-1',
+      username: 'anna',
+      displayName: 'Анна',
+      passwordHash: hashPassword('anna-pass'),
+      createdBy: 'boss',
+    });
+    assert.ok(created);
+    assert.equal(created.role, 'admin');
+    // Duplicate username rejected
+    assert.equal(
+      db.createAdminUser({
+        id: 'adm-2',
+        username: 'ANNA',
+        displayName: 'Duplicate',
+        passwordHash: hashPassword('dup-pass'),
+        createdBy: 'boss',
+      }),
+      null,
+    );
+    assert.equal(db.listAdminUsers().length, 2);
+    assert.equal(db.deleteAdminUser('adm-1').deleted, true);
+    assert.equal(db.listAdminUsers().length, 1);
+  } finally {
+    db.close();
+  }
+});
+
+test('Express API enforces Owner-only user management, multi-admin login, instant token invalidation, audit logging, and XSS URL blocking', async () => {
+  const db = createClubDatabase(':memory:');
+  const app = createApiApp(db, { adminPasswordEnv: '' });
+  const server = await new Promise<ReturnType<typeof app.listen>>((resolve) => {
+    const s = app.listen(0, '127.0.0.1', () => resolve(s));
+  });
+  const port = (server.address() as AddressInfo).port;
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    // Public content readable without auth
+    const contentRes = await fetch(`${baseUrl}/api/content`);
+    assert.equal(contentRes.status, 200);
+    const content = await contentRes.json();
+    assert.equal(content.directions.length, 3);
+
+    // Unauthenticated write rejected (401)
+    const unauthRes = await fetch(`${baseUrl}/api/directions/${content.directions[0].id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(content.directions[0]),
+    });
+    assert.equal(unauthRes.status, 401);
+
+    // 1. First-run Owner claim
+    const setupRes = await fetch(`${baseUrl}/api/auth/setup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        username: 'boss',
+        displayName: 'Владелец клуба',
+        password: 'owner-secret-pass',
+      }),
+    });
+    assert.equal(setupRes.status, 201);
+    const ownerSession = await setupRes.json();
+    assert.ok(ownerSession.token);
+    assert.equal(ownerSession.user.role, 'owner');
+    assert.equal(ownerSession.user.username, 'boss');
+
+    // Second setup attempt blocked (409)
+    const secondSetup = await fetch(`${baseUrl}/api/auth/setup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'evil', password: 'attacker-pass' }),
+    });
+    assert.equal(secondSetup.status, 409);
+
+    // 2. Owner creates a regular admin user "anna"
+    const createAdminRes = await fetch(`${baseUrl}/api/admin/users`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${ownerSession.token}`,
+      },
+      body: JSON.stringify({
+        username: 'anna',
+        displayName: 'Анна Островская',
+        password: 'anna-secret-pass',
+      }),
+    });
+    assert.equal(createAdminRes.status, 201);
+    const createdPayload = await createAdminRes.json();
+    assert.equal(createdPayload.user.username, 'anna');
+    assert.equal(createdPayload.user.role, 'admin');
+    const annaId = createdPayload.user.id as string;
+
+    // 3. Failed login attempt is rejected (401) and logged WITHOUT password
+    const badLoginRes = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'anna', password: 'WRONG-PASSWORD-XYZ' }),
+    });
+    assert.equal(badLoginRes.status, 401);
+
+    // 4. Regular admin logs in with username + password
+    const annaLoginRes = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'anna', password: 'anna-secret-pass' }),
+    });
+    assert.equal(annaLoginRes.status, 200);
+    const annaSession = await annaLoginRes.json();
+    assert.equal(annaSession.user.role, 'admin');
+    assert.equal(annaSession.user.username, 'anna');
+
+    // 5. Regular admin CAN edit content & reorder items
+    const updatedDirection = {
+      ...content.directions[0],
+      startDate: '20 января',
+    };
+    const saveRes = await fetch(`${baseUrl}/api/directions/${updatedDirection.id}`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${annaSession.token}`,
+      },
+      body: JSON.stringify(updatedDirection),
+    });
+    assert.equal(saveRes.status, 200);
+
+    // 6. Regular admin CANNOT view, create, reset, or delete admin users (403 Forbidden!)
+    const adminListUsersRes = await fetch(`${baseUrl}/api/admin/users`, {
+      headers: { Authorization: `Bearer ${annaSession.token}` },
+    });
+    assert.equal(adminListUsersRes.status, 403);
+
+    const adminCreateUserRes = await fetch(`${baseUrl}/api/admin/users`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${annaSession.token}`,
+      },
+      body: JSON.stringify({ username: 'rogue', password: 'rogue-password' }),
+    });
+    assert.equal(adminCreateUserRes.status, 403);
+
+    const adminDeleteUserRes = await fetch(`${baseUrl}/api/admin/users/${ownerSession.user.id}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${annaSession.token}` },
+    });
+    assert.equal(adminDeleteUserRes.status, 403);
+
+    // 7. Regular admin audit log view is scoped strictly to their own actions
+    const annaLogsRes = await fetch(`${baseUrl}/api/admin/audit-logs`, {
+      headers: { Authorization: `Bearer ${annaSession.token}` },
+    });
+    assert.equal(annaLogsRes.status, 200);
+    const { logs: annaLogs } = await annaLogsRes.json();
+    assert.ok(annaLogs.length >= 2);
+    assert.ok(annaLogs.every((l: { actorUsername: string }) => l.actorUsername === 'anna'));
+
+    // 8. Owner sees ALL audit logs (both boss & anna), and password is NEVER logged
+    const ownerLogsRes = await fetch(`${baseUrl}/api/admin/audit-logs`, {
+      headers: { Authorization: `Bearer ${ownerSession.token}` },
+    });
+    assert.equal(ownerLogsRes.status, 200);
+    const { logs: ownerLogs } = await ownerLogsRes.json();
+    const actions = ownerLogs.map((l: { action: string }) => l.action);
+    assert.ok(actions.includes('auth.setup'));
+    assert.ok(actions.includes('user.create'));
+    assert.ok(actions.includes('auth.login_failed'));
+    assert.ok(actions.includes('auth.login'));
+    assert.ok(actions.includes('direction.save'));
+    assert.equal(JSON.stringify(ownerLogs).includes('WRONG-PASSWORD-XYZ'), false);
+    assert.equal(JSON.stringify(ownerLogs).includes('anna-secret-pass'), false);
+
+    // 9. Owner resets Anna's password -> Anna's existing token is immediately revoked (401)
+    const resetPassRes = await fetch(`${baseUrl}/api/admin/users/${annaId}/reset-password`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${ownerSession.token}`,
+      },
+      body: JSON.stringify({ newPassword: 'anna-new-password' }),
+    });
+    assert.equal(resetPassRes.status, 200);
+
+    const annaStaleReq = await fetch(`${baseUrl}/api/admin/audit-logs`, {
+      headers: { Authorization: `Bearer ${annaSession.token}` },
+    });
+    assert.equal(annaStaleReq.status, 401);
+
+    // 10. Owner deletes Anna -> Anna can no longer log in, Owner cannot delete self
+    const delSelfRes = await fetch(`${baseUrl}/api/admin/users/${ownerSession.user.id}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${ownerSession.token}` },
+    });
+    assert.equal(delSelfRes.status, 400);
+
+    const delAnnaRes = await fetch(`${baseUrl}/api/admin/users/${annaId}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${ownerSession.token}` },
+    });
+    assert.equal(delAnnaRes.status, 200);
+
+    const annaLoginAfterDelete = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'anna', password: 'anna-new-password' }),
+    });
+    assert.equal(annaLoginAfterDelete.status, 401);
+
+    // 11. XSS URL rejection & collection reorder still enforced
+    const xssRes = await fetch(`${baseUrl}/api/social-links/bad`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${ownerSession.token}`,
+      },
+      body: JSON.stringify({
+        id: 'bad',
+        name: 'Bad',
+        shortLabel: 'Bad',
+        url: 'javascript:alert(1)',
+        showInHeader: true,
+        isPrimary: false,
+        order: 5,
+      }),
+    });
+    assert.equal(xssRes.status, 400);
+
+    const reversedDirIds = [...content.directions.map((d: { id: string }) => d.id)].reverse();
+    const reorderRes = await fetch(`${baseUrl}/api/reorder/directions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${ownerSession.token}`,
+      },
+      body: JSON.stringify({ orderedIds: reversedDirIds }),
+    });
+    assert.equal(reorderRes.status, 200);
+    const afterReorder = await reorderRes.json();
+    assert.deepEqual(
+      afterReorder.directions.map((d: { id: string }) => d.id),
+      reversedDirIds,
+    );
+
+    // 12. Logout revokes owner token
+    const logoutRes = await fetch(`${baseUrl}/api/auth/logout`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${ownerSession.token}` },
+    });
+    assert.equal(logoutRes.status, 200);
+
+    const afterLogout = await fetch(`${baseUrl}/api/reset-defaults`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${ownerSession.token}` },
+    });
+    assert.equal(afterLogout.status, 401);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    db.close();
+  }
+});
+
+// Minimal 1x1 transparent PNG
+const TINY_PNG_BASE64 =
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+const TINY_PNG_DATA_URL = `data:image/png;base64,${TINY_PNG_BASE64}`;
+
+test('upload magic-byte validator accepts valid JPG/PNG/WebP and rejects SVG, spoofed MIME, and traversal', () => {
+  const png = parseAndValidateImageUpload(TINY_PNG_DATA_URL);
+  assert.equal(png.ok, true);
+  if (png.ok) {
+    assert.equal(png.data.ext, 'png');
+    assert.equal(png.data.mime, 'image/png');
+  }
+
+  // Minimal valid JPEG header (>= 12 bytes)
+  const fakeJpgBytes = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 16, 0x4a, 0x46, 0x49, 0x46, 0, 1]);
+  const jpg = parseAndValidateImageUpload(
+    `data:image/jpeg;base64,${fakeJpgBytes.toString('base64')}`,
+  );
+  assert.equal(jpg.ok, true);
+
+  // Minimal valid WebP header
+  const fakeWebp = Buffer.from('RIFF\x10\x00\x00\x00WEBPVP8 ', 'binary');
+  const webp = parseAndValidateImageUpload(
+    `data:image/webp;base64,${fakeWebp.toString('base64')}`,
+  );
+  assert.equal(webp.ok, true);
+
+  // SVG MUST be rejected (XSS risk)
+  const svgB64 = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>').toString('base64');
+  assert.equal(parseAndValidateImageUpload(`data:image/svg+xml;base64,${svgB64}`).ok, false);
+  // Spoofed MIME (SVG bytes claiming to be PNG) MUST be rejected
+  assert.equal(parseAndValidateImageUpload(`data:image/png;base64,${svgB64}`).ok, false);
+  // Mismatched MIME (PNG bytes claiming to be JPEG) MUST be rejected
+  assert.equal(parseAndValidateImageUpload(`data:image/jpeg;base64,${TINY_PNG_BASE64}`).ok, false);
+
+  // Path confinement checks
+  assert.equal(isSafeUploadFilename('upload-abc12345-deadbeef.png'), true);
+  assert.equal(isSafeUploadFilename('../secret.png'), false);
+  assert.equal(isSafeUploadFilename('upload-abc12345.svg'), false);
+  assert.equal(resolveConfinedUploadPath('/tmp/uploads', '../etc/passwd'), null);
+  assert.equal(isValidMediaUrl('/uploads/upload-abc12345-deadbeef.png'), true);
+  assert.equal(isValidMediaUrl('/uploads/../secret.png'), false);
+  assert.equal(isValidMediaUrl('/assets/../secret.png'), false);
+});
+
+test('uploads, backup/restore RBAC, announcement banner, venue mapUrl, and draft visibility work end-to-end', async () => {
+  const tempUploadsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'chattanooga-uploads-'));
+  const db = createClubDatabase(':memory:');
+  const app = createApiApp(db, { adminPasswordEnv: '', uploadsDir: tempUploadsDir });
+  const server = await new Promise<ReturnType<typeof app.listen>>((resolve) => {
+    const s = app.listen(0, '127.0.0.1', () => resolve(s));
+  });
+  const port = (server.address() as AddressInfo).port;
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    // Claim owner & create regular admin
+    const ownerRes = await fetch(`${baseUrl}/api/auth/setup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'owner', displayName: 'Владелец', password: 'owner-password' }),
+    });
+    const owner = await ownerRes.json();
+
+    await fetch(`${baseUrl}/api/admin/users`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${owner.token}`,
+      },
+      body: JSON.stringify({ username: 'editor', displayName: 'Редактор', password: 'editor-password' }),
+    });
+    const editorLogin = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'editor', password: 'editor-password' }),
+    });
+    const editor = await editorLogin.json();
+
+    // 1. Default venues include Yandex Maps Perm links & visibility defaults to true
+    const initRes = await fetch(`${baseUrl}/api/content`);
+    const initial = await initRes.json();
+    assert.ok(initial.venues.every((v: { mapUrl: string }) => v.mapUrl.startsWith('https://yandex.ru/maps/')));
+    assert.ok(initial.directions.every((d: { isVisible: boolean }) => d.isVisible === true));
+    assert.ok(initial.events.every((e: { isVisible: boolean }) => e.isVisible === true));
+    assert.ok(initial.faqItems.every((f: { isVisible: boolean }) => f.isVisible === true));
+
+    // 2. Authenticated upload works, serves with X-Content-Type-Options: nosniff, unauth rejected
+    const unauthUpload = await fetch(`${baseUrl}/api/uploads`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ dataUrl: TINY_PNG_DATA_URL }),
+    });
+    assert.equal(unauthUpload.status, 401);
+
+    const uploadRes = await fetch(`${baseUrl}/api/uploads`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${editor.token}`,
+      },
+      body: JSON.stringify({ dataUrl: TINY_PNG_DATA_URL }),
+    });
+    assert.equal(uploadRes.status, 201);
+    const uploaded = await uploadRes.json();
+    assert.match(uploaded.url, /^\/uploads\/upload-[a-z0-9-]+\.png$/);
+
+    const servedImg = await fetch(`${baseUrl}${uploaded.url}`);
+    assert.equal(servedImg.status, 200);
+    assert.equal(servedImg.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(servedImg.headers.get('content-type'), 'image/png');
+
+    // Invalid filename returns 404
+    const badFileRes = await fetch(`${baseUrl}/uploads/not-allowed.svg`);
+    assert.equal(badFileRes.status, 404);
+
+    // 3. Save announcement banner, venue mapUrl, and hidden draft direction/event/FAQ
+    const cfgSave = await fetch(`${baseUrl}/api/site-config`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${owner.token}`,
+      },
+      body: JSON.stringify({
+        ...initial.siteConfig,
+        announcementEnabled: true,
+        announcementText: 'Субботняя вечеринка на ул. Окулова в 20:00!',
+        announcementLinkLabel: 'Смотреть расписание',
+        announcementLinkUrl: '#schedule',
+      }),
+    });
+    assert.equal(cfgSave.status, 200);
+    const afterCfg = await cfgSave.json();
+    assert.equal(afterCfg.siteConfig.announcementEnabled, true);
+    assert.equal(afterCfg.siteConfig.announcementText, 'Субботняя вечеринка на ул. Окулова в 20:00!');
+
+    // XSS in announcement link rejected
+    const badAnnouncement = await fetch(`${baseUrl}/api/site-config`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${owner.token}`,
+      },
+      body: JSON.stringify({
+        ...initial.siteConfig,
+        announcementEnabled: true,
+        announcementText: 'Тест',
+        announcementLinkUrl: 'javascript:alert(1)',
+      }),
+    });
+    assert.equal(badAnnouncement.status, 400);
+
+    // Hide one direction
+    const hideDirRes = await fetch(`${baseUrl}/api/directions/${initial.directions[0].id}`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${owner.token}`,
+      },
+      body: JSON.stringify({ ...initial.directions[0], isVisible: false }),
+    });
+    assert.equal(hideDirRes.status, 200);
+    const afterHide = await hideDirRes.json();
+    assert.equal(afterHide.directions[0].isVisible, false);
+
+    // 4. Owner-only backup & restore: editor gets 403, owner gets clean JSON without password hashes
+    const editorBackup = await fetch(`${baseUrl}/api/admin/backup`, {
+      headers: { Authorization: `Bearer ${editor.token}` },
+    });
+    assert.equal(editorBackup.status, 403);
+
+    const ownerBackupRes = await fetch(`${baseUrl}/api/admin/backup`, {
+      headers: { Authorization: `Bearer ${owner.token}` },
+    });
+    assert.equal(ownerBackupRes.status, 200);
+    const backupJson = await ownerBackupRes.json();
+    assert.equal(backupJson.version, 1);
+    assert.equal(JSON.stringify(backupJson).includes('scrypt$'), false);
+    assert.equal(JSON.stringify(backupJson).includes('passwordHash'), false);
+
+    // Reset to defaults, then restore backup -> customized announcement & hidden direction return!
+    await fetch(`${baseUrl}/api/reset-defaults`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${owner.token}` },
+    });
+    const afterReset = await (await fetch(`${baseUrl}/api/content`)).json();
+    assert.equal(afterReset.siteConfig.announcementEnabled, false);
+    assert.equal(afterReset.directions[0].isVisible, true);
+
+    // Editor cannot restore (403)
+    const editorRestore = await fetch(`${baseUrl}/api/admin/restore`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${editor.token}`,
+      },
+      body: JSON.stringify(backupJson),
+    });
+    assert.equal(editorRestore.status, 403);
+
+    // Invalid backup payload rejected (400)
+    const invalidRestore = await fetch(`${baseUrl}/api/admin/restore`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${owner.token}`,
+      },
+      body: JSON.stringify({ version: 1, content: { siteConfig: { name: '' } } }),
+    });
+    assert.equal(invalidRestore.status, 400);
+
+    // Valid owner restore succeeds
+    const ownerRestore = await fetch(`${baseUrl}/api/admin/restore`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${owner.token}`,
+      },
+      body: JSON.stringify(backupJson),
+    });
+    assert.equal(ownerRestore.status, 200);
+    const restored = await ownerRestore.json();
+    assert.equal(restored.siteConfig.announcementEnabled, true);
+    assert.equal(restored.siteConfig.announcementText, 'Субботняя вечеринка на ул. Окулова в 20:00!');
+    assert.equal(restored.directions[0].isVisible, false);
+
+    // Audit log recorded upload, backup export, and backup restore
+    const logsRes = await fetch(`${baseUrl}/api/admin/audit-logs`, {
+      headers: { Authorization: `Bearer ${owner.token}` },
+    });
+    const { logs } = await logsRes.json();
+    const actions = logs.map((l: { action: string }) => l.action);
+    assert.ok(actions.includes('media.upload'));
+    assert.ok(actions.includes('backup.export'));
+    assert.ok(actions.includes('backup.restore'));
+    assert.ok(actions.includes('direction.hide'));
+    assert.ok(actions.includes('security.forbidden'));
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    db.close();
+    fs.rmSync(tempUploadsDir, { recursive: true, force: true });
+  }
+});
+
+test('hiddenSections validation/persistence and detailed audit log diffs cover sections, deletes, reorders, and failed password changes', async () => {
+  const db = createClubDatabase(':memory:');
+  const app = createApiApp(db, { adminPasswordEnv: '' });
+  const server = await new Promise<ReturnType<typeof app.listen>>((resolve) => {
+    const s = app.listen(0, '127.0.0.1', () => resolve(s));
+  });
+  const port = (server.address() as AddressInfo).port;
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    const setupRes = await fetch(`${baseUrl}/api/auth/setup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'owner', displayName: 'Владелец', password: 'owner-password' }),
+    });
+    const owner = await setupRes.json();
+    const authHeaders = {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${owner.token}`,
+    };
+
+    const initial = await (await fetch(`${baseUrl}/api/content`)).json();
+    assert.deepEqual(initial.siteConfig.hiddenSections, []);
+
+    // Reject unknown section keys
+    const invalidSectionRes = await fetch(`${baseUrl}/api/site-config`, {
+      method: 'PUT',
+      headers: authHeaders,
+      body: JSON.stringify({
+        ...initial.siteConfig,
+        hiddenSections: ['nonexistent'],
+      }),
+    });
+    assert.equal(invalidSectionRes.status, 400);
+
+    // Hide gallery & faq sections
+    const hideSectionsRes = await fetch(`${baseUrl}/api/site-config`, {
+      method: 'PUT',
+      headers: authHeaders,
+      body: JSON.stringify({
+        ...initial.siteConfig,
+        hiddenSections: ['gallery', 'faq'],
+      }),
+    });
+    assert.equal(hideSectionsRes.status, 200);
+    const afterHide = await hideSectionsRes.json();
+    assert.deepEqual(afterHide.siteConfig.hiddenSections, ['gallery', 'faq']);
+
+    // Delete a venue -> audit should include human-readable address, not just ID
+    const venueToDelete = initial.venues[0];
+    const delVenueRes = await fetch(`${baseUrl}/api/venues/${venueToDelete.id}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${owner.token}` },
+    });
+    assert.equal(delVenueRes.status, 200);
+
+    // Failed password change -> logged as auth.change_password_failed without leaking password
+    const badPwRes = await fetch(`${baseUrl}/api/auth/change-password`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ currentPassword: 'WRONG-CURRENT-PW', newPassword: 'new-valid-password' }),
+    });
+    assert.equal(badPwRes.status, 401);
+
+    // Reorder directions -> audit should list readable dance names
+    const reversedIds = [...initial.directions.map((d: { id: string }) => d.id)].reverse();
+    await fetch(`${baseUrl}/api/reorder/directions`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ orderedIds: reversedIds }),
+    });
+
+    // Fetch audit logs and verify summaries & section filtering
+    const logsRes = await fetch(`${baseUrl}/api/admin/audit-logs`, {
+      headers: { Authorization: `Bearer ${owner.token}` },
+    });
+    const { logs } = await logsRes.json();
+
+    const sectionLog = logs.find((l: { action: string }) => l.action === 'site_config.sections');
+    assert.ok(sectionLog);
+    assert.match(sectionLog.summary, /Галерея/);
+    assert.match(sectionLog.summary, /Вопросы новичков/);
+
+    const delVenueLog = logs.find((l: { action: string }) => l.action === 'venue.delete');
+    assert.ok(delVenueLog);
+    assert.ok(delVenueLog.summary.includes(venueToDelete.address));
+
+    const badPwLog = logs.find((l: { action: string }) => l.action === 'auth.change_password_failed');
+    assert.ok(badPwLog);
+    assert.equal(JSON.stringify(logs).includes('WRONG-CURRENT-PW'), false);
+
+    const reorderLog = logs.find((l: { action: string }) => l.action === 'collection.reorder');
+    assert.ok(reorderLog);
+    assert.ok(reorderLog.summary.includes('→'));
+
+    // Section filter works on audit-logs endpoint
+    const venuesOnlyRes = await fetch(
+      `${baseUrl}/api/admin/audit-logs?section=${encodeURIComponent('Залы')}`,
+      { headers: { Authorization: `Bearer ${owner.token}` } },
+    );
+    const { logs: venuesLogs } = await venuesOnlyRes.json();
+    assert.ok(venuesLogs.length >= 1);
+    assert.ok(venuesLogs.every((l: { section: string }) => l.section === 'Залы'));
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    db.close();
+  }
+});
+
