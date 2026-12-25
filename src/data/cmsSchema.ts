@@ -210,7 +210,9 @@ export const CLUB_MEDIA_PRESETS: ReadonlyArray<{ src: string; label: string }> =
   { src: '/assets/aistudio/DesignArt1_26063b30.jpg', label: 'Арт 18 лет' },
   { src: '/assets/aistudio/DesignArt2_5f22f4e7.jpg', label: 'Арт Пермь' },
   { src: '/assets/aistudio/FrsignArt3_1164a260.jpg', label: 'Арт Фестиваль' },
-  { src: '/assets/aistudio/logo_69f5e109.jpg', label: 'Логотип клуба' },
+  { src: '/assets/LogoWhite.svg', label: 'Логотип клуба (белый SVG)' },
+  { src: '/assets/LogoBlack.svg', label: 'Логотип клуба (чёрный SVG)' },
+  { src: '/assets/aistudio/logo_69f5e109.jpg', label: 'Логотип клуба (старый JPG)' },
 ];
 
 export function buildDefaultVenueMapUrl(address: string, city = 'Пермь'): string {

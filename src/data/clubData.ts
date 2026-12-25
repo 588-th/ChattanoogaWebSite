@@ -85,7 +85,7 @@ export const CLUB_INFO = {
   partnerPhrase: 'Своя пара не требуется, можно прийти как в соло, так и с парой',
   vkUrl: 'https://vk.ru/chattanoogadanceclub',
   telegramUrl: 'https://t.me/chattanoogadanceclub',
-  logo: '/assets/aistudio/logo_69f5e109.jpg',
+  logo: '/assets/LogoWhite.svg',
   heroImage: '/assets/aistudio/Photo3_a0d8df2f.jpg',
 } as const;
 

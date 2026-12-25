@@ -25,8 +25,10 @@ import {
 import {
   createSafeUploadFilename,
   getUploadMimeType,
+  optimizeUploadedImage,
   parseAndValidateImageUpload,
   resolveConfinedUploadPath,
+  resolveConfinedWebpSiblingPath,
 } from './server/uploads.ts';
 import {
   describeDirectionSave,
@@ -183,7 +185,7 @@ export function createApiApp(db: ClubDatabase, options: ServerOptions = {}) {
   });
 
   // Route-specific larger limits MUST precede the 256kb global JSON parser
-  app.use('/api/uploads', express.json({ limit: '10mb' }));
+  app.use('/api/uploads', express.json({ limit: '15mb' }));
   app.use('/api/admin/restore', express.json({ limit: '2mb' }));
   app.use(express.json({ limit: '256kb' }));
 
@@ -1017,15 +1019,22 @@ export function createApiApp(db: ClubDatabase, options: ServerOptions = {}) {
     res.json(db.getFullContent());
   });
 
-  // ── Authenticated local image uploads (JPG/PNG/WebP magic-byte checked) ───
-  app.post('/api/uploads', requireAdmin, (req, res) => {
+  // ── Authenticated local image uploads (magic-byte checked + auto-compressed)
+  app.post('/api/uploads', requireAdmin, async (req, res) => {
     const parsed = parseAndValidateImageUpload(req.body?.dataUrl);
     if (!parsed.ok) {
       res.status(400).json({ error: parsed.error });
       return;
     }
 
-    const filename = createSafeUploadFilename(parsed.data.ext);
+    const optimized = await optimizeUploadedImage(parsed.data);
+    if (!optimized.ok) {
+      res.status(400).json({ error: optimized.error });
+      return;
+    }
+
+    const finalImage = optimized.data;
+    const filename = createSafeUploadFilename(finalImage.ext);
     const targetPath = resolveConfinedUploadPath(uploadsDir, filename);
     if (!targetPath) {
       res.status(500).json({ error: 'Не удалось сформировать безопасный путь для файла.' });
@@ -1034,21 +1043,34 @@ export function createApiApp(db: ClubDatabase, options: ServerOptions = {}) {
 
     try {
       fs.mkdirSync(uploadsDir, { recursive: true });
-      fs.writeFileSync(targetPath, parsed.data.buffer);
+      fs.writeFileSync(targetPath, finalImage.buffer);
     } catch {
       res.status(500).json({ error: 'Не удалось сохранить загруженное изображение на диск.' });
       return;
     }
 
     const url = `/uploads/${filename}`;
-    logActorAction(
-      res,
-      'media.upload',
-      'Медиа',
-      `Загружено изображение ${filename} (${Math.round(parsed.data.buffer.length / 1024)} КБ)`,
+    const origKb = Math.max(1, Math.round(finalImage.originalBytes / 1024));
+    const finalKb = Math.max(1, Math.round(finalImage.optimizedBytes / 1024));
+    const savedPct =
+      finalImage.originalBytes > finalImage.optimizedBytes
+        ? Math.round((1 - finalImage.optimizedBytes / finalImage.originalBytes) * 100)
+        : 0;
+    const summary =
+      finalImage.optimized && savedPct >= 5
+        ? `Загружено и сжато изображение ${filename} (${origKb} КБ → ${finalKb} КБ, −${savedPct}%)`
+        : `Загружено изображение ${filename} (${finalKb} КБ)`;
+
+    logActorAction(res, 'media.upload', 'Медиа', summary, filename);
+    res.status(201).json({
+      url,
       filename,
-    );
-    res.status(201).json({ url, filename });
+      originalBytes: finalImage.originalBytes,
+      optimizedBytes: finalImage.optimizedBytes,
+      width: finalImage.width,
+      height: finalImage.height,
+      format: finalImage.ext,
+    });
   });
 
   // ── Protected CMS mutations (all logged with before/after diffs & rollback) ─
@@ -1319,6 +1341,38 @@ async function startServer() {
   const isProd = process.env.NODE_ENV === 'production';
   const hmrDisabled = process.env.DISABLE_HMR === 'true';
   const distDir = path.resolve(rootDir, 'dist');
+  const bundledAssetsDir = path.resolve(
+    isProd ? distDir : path.resolve(rootDir, 'public'),
+    'assets',
+    'aistudio',
+  );
+
+  // Transparently serve pre-compressed WebP siblings for bundled JPEG assets when browser supports WebP
+  app.get('/assets/aistudio/:filename', (req, res, next) => {
+    const filename = String(req.params.filename ?? '');
+    if (!/\.jpe?g$/i.test(filename)) {
+      next();
+      return;
+    }
+    res.setHeader('Vary', 'Accept');
+    const acceptHeader = String(req.headers.accept ?? '');
+    if (!acceptHeader.includes('image/webp')) {
+      next();
+      return;
+    }
+    const webpPath = resolveConfinedWebpSiblingPath(bundledAssetsDir, filename);
+    if (!webpPath) {
+      next();
+      return;
+    }
+    res.setHeader('Content-Type', 'image/webp');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader(
+      'Cache-Control',
+      isProd ? 'public, max-age=31536000, immutable' : 'public, max-age=3600',
+    );
+    res.sendFile(webpPath);
+  });
 
   if (!isProd) {
     if (hmrDisabled) {

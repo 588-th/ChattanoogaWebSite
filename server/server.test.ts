@@ -1065,5 +1065,78 @@ test('audit log rollback restores siteConfig, items, deletions, and reorders wit
   }
 });
 
+test('server-side upload pipeline automatically resizes and compresses oversized photos to WebP and rejects corrupted images', async () => {
+  const { default: sharp } = await import('sharp');
+  const tempUploadsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'chattanooga-compress-'));
+  const db = createClubDatabase(':memory:');
+  const app = createApiApp(db, { adminPasswordEnv: '', uploadsDir: tempUploadsDir });
+  const server = await new Promise<ReturnType<typeof app.listen>>((resolve) => {
+    const s = app.listen(0, '127.0.0.1', () => resolve(s));
+  });
+  const port = (server.address() as AddressInfo).port;
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    const ownerRes = await fetch(`${baseUrl}/api/auth/setup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'owner', displayName: 'Владелец', password: 'owner-password' }),
+    });
+    const owner = await ownerRes.json();
+
+    // Generate a large 2400x1600 noisy JPEG (~several hundred KB)
+    const rawPixels = crypto.randomBytes(2400 * 1600 * 3);
+    const largeJpeg = await sharp(rawPixels, {
+      raw: { width: 2400, height: 1600, channels: 3 },
+    })
+      .jpeg({ quality: 98 })
+      .toBuffer();
+
+    const uploadRes = await fetch(`${baseUrl}/api/uploads`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${owner.token}`,
+      },
+      body: JSON.stringify({
+        dataUrl: `data:image/jpeg;base64,${largeJpeg.toString('base64')}`,
+      }),
+    });
+    assert.equal(uploadRes.status, 201);
+    const uploaded = await uploadRes.json();
+    assert.match(uploaded.url, /^\/uploads\/upload-[a-z0-9-]+\.webp$/);
+    assert.equal(uploaded.format, 'webp');
+    assert.equal(uploaded.width, 1600);
+    assert.ok(uploaded.height <= 1600);
+    assert.ok(uploaded.optimizedBytes < uploaded.originalBytes);
+
+    const served = await fetch(`${baseUrl}${uploaded.url}`);
+    assert.equal(served.status, 200);
+    assert.equal(served.headers.get('content-type'), 'image/webp');
+    assert.equal(served.headers.get('x-content-type-options'), 'nosniff');
+
+    // Corrupted JPEG bytes with valid magic header MUST be rejected (400)
+    const fakeCorruptedJpg = Buffer.from([
+      0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0xde, 0xad, 0xbe, 0xef,
+    ]);
+    const badRes = await fetch(`${baseUrl}/api/uploads`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${owner.token}`,
+      },
+      body: JSON.stringify({
+        dataUrl: `data:image/jpeg;base64,${fakeCorruptedJpg.toString('base64')}`,
+      }),
+    });
+    assert.equal(badRes.status, 400);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    db.close();
+    fs.rmSync(tempUploadsDir, { recursive: true, force: true });
+  }
+});
+
+
 
 

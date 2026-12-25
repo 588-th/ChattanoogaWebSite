@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { ArrowUpRight, Menu, SlidersHorizontal, X } from 'lucide-react';
 import { useSiteContent } from '../context/SiteContentContext';
 import type { SiteSectionKey } from '../data/cmsSchema';
+import { ClubLogo } from './ClubLogo';
 import { SocialIcon } from './SocialIcon';
 
 const NAV_LINKS: ReadonlyArray<{ key: SiteSectionKey; href: string; label: string }> = [
@@ -57,11 +58,12 @@ export function Header() {
           href="#top"
           className="flex min-w-0 shrink-0 items-center gap-2 whitespace-nowrap text-base tracking-tight text-[#FAF4E8] focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#F2A149] sm:gap-3 sm:text-lg"
         >
-          <img
-            src={siteConfig.logo}
+          <ClubLogo
+            logoUrl={siteConfig.logo}
+            surface="dark"
             alt={`Логотип ${siteConfig.name}`}
-            referrerPolicy="no-referrer"
-            className="h-8 w-8 shrink-0 rounded-full border border-white/20 bg-[#FBF7F0] object-cover object-top sm:h-9 sm:w-9"
+            className="h-10 w-10 shrink-0 sm:h-11 sm:w-11"
+            imgClassName="h-8 w-8 shrink-0 rounded-full border border-white/20 bg-[#FBF7F0] object-cover object-top sm:h-9 sm:w-9"
           />
           <span className="font-display text-lg tracking-normal text-[#FAF4E8] sm:text-xl">
             {siteConfig.shortName}

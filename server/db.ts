@@ -423,6 +423,11 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
     }
   }
 
+  // Upgrade legacy default JPG logo to the new vector SVG logo (preserves any custom uploaded logo)
+  db.prepare(
+    `UPDATE site_config SET logo = ? WHERE id = 'main' AND logo = '/assets/aistudio/logo_69f5e109.jpg'`,
+  ).run(DEFAULT_SITE_CONFIG.logo);
+
   const nowIso = () => new Date().toISOString();
 
   const upsertSiteConfigStmt = db.prepare(`

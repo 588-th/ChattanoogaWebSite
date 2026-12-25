@@ -66,6 +66,7 @@ import {
   type AuthUserSummary,
   type PublicAdminUser,
   type SiteBackupPayload,
+  type UploadMediaResult,
 } from '../data/apiService';
 
 export type AdminTabKey =
@@ -137,7 +138,7 @@ interface SiteContentContextValue {
   upsertSocialLink: (item: SocialLinkRecord) => Promise<void>;
   deleteSocialLink: (id: string) => Promise<void>;
   reorderItems: (collection: ReorderCollectionKey, orderedIds: string[]) => Promise<void>;
-  uploadMediaFile: (dataUrl: string) => Promise<string>;
+  uploadMediaFile: (dataUrl: string) => Promise<UploadMediaResult>;
   exportBackup: () => Promise<SiteBackupPayload>;
   restoreBackup: (payload: unknown) => Promise<void>;
 }
@@ -541,10 +542,9 @@ export function SiteContentProvider({ children }: { children: ReactNode }) {
   );
 
   const uploadMediaFile = useCallback(
-    async (dataUrl: string): Promise<string> => {
+    async (dataUrl: string): Promise<UploadMediaResult> => {
       const token = requireToken();
-      const res = await uploadMediaApi(dataUrl, token);
-      return res.url;
+      return uploadMediaApi(dataUrl, token);
     },
     [requireToken],
   );

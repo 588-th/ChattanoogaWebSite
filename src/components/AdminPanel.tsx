@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { useSiteContent, type AdminTabKey } from '../context/SiteContentContext';
 import type { SiteSectionKey } from '../data/cmsSchema';
+import { ClubLogo } from './ClubLogo';
 import { DirectionsTab, GeneralTab, ScheduleTab } from './admin/AdminPrimaryTabs';
 import {
   EventsTab,
@@ -176,10 +177,12 @@ export function AdminPanel() {
         {/* Top bar */}
         <div className="flex shrink-0 items-center justify-between gap-4 border-b border-[#E5DFD5] bg-white px-5 py-4 sm:px-6">
           <div className="flex min-w-0 items-center gap-3">
-            <img
-              src={content.siteConfig.logo}
+            <ClubLogo
+              logoUrl={content.siteConfig.logo}
+              surface="light"
               alt={content.siteConfig.shortName}
-              className="h-9 w-9 shrink-0 rounded-lg border border-[#E5DFD5] bg-white object-cover"
+              className="h-10 w-10 shrink-0"
+              imgClassName="h-9 w-9 shrink-0 rounded-lg border border-[#E5DFD5] bg-white object-cover"
             />
             <div className="min-w-0">
               <h2 className="truncate font-display text-lg font-bold text-[#1A1714] sm:text-xl">

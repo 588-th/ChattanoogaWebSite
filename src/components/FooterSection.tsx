@@ -1,6 +1,7 @@
 import { ArrowUpRight } from 'lucide-react';
 import { useSiteContent } from '../context/SiteContentContext';
 import type { SiteSectionKey } from '../data/cmsSchema';
+import { ClubLogo, isBuiltinVectorLogo } from './ClubLogo';
 
 const FOOTER_LINKS: ReadonlyArray<{ key: SiteSectionKey; href: string; label: string }> = [
   { key: 'intake', href: '#intake', label: 'Танцы' },
@@ -25,16 +26,26 @@ export function FooterSection() {
       <div className="mx-auto max-w-6xl px-4 py-14 sm:px-6 sm:py-16 lg:px-8">
         <div className="grid grid-cols-1 gap-10 lg:grid-cols-12 lg:items-start">
           <div className="flex flex-col gap-5 sm:flex-row sm:items-start lg:col-span-7">
-            <div className="h-24 w-24 shrink-0 overflow-hidden rounded-2xl border border-white/15 bg-[#FBF7F0] p-1">
-              <img
-                src={siteConfig.logo}
-                alt={`Логотип ${siteConfig.name}`}
-                referrerPolicy="no-referrer"
-                loading="lazy"
-                decoding="async"
-                className="h-full w-full rounded-xl object-contain"
-              />
-            </div>
+            {isBuiltinVectorLogo(siteConfig.logo) ? (
+              <div className="flex h-28 w-28 shrink-0 items-center justify-center rounded-2xl border border-white/12 bg-white/[0.03] p-2">
+                <ClubLogo
+                  logoUrl={siteConfig.logo}
+                  surface="dark"
+                  alt={`Логотип ${siteConfig.name}`}
+                  className="h-full w-full"
+                />
+              </div>
+            ) : (
+              <div className="h-24 w-24 shrink-0 overflow-hidden rounded-2xl border border-white/15 bg-[#FBF7F0] p-1">
+                <ClubLogo
+                  logoUrl={siteConfig.logo}
+                  surface="dark"
+                  alt={`Логотип ${siteConfig.name}`}
+                  loading="lazy"
+                  imgClassName="h-full w-full rounded-xl object-contain"
+                />
+              </div>
+            )}
 
             <div>
               <p className="text-sm font-medium text-[#F2A149]">

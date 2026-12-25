@@ -154,8 +154,23 @@ export function SectionIntroEditor({
 }
 
 const ALLOWED_IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
-const MAX_DIMENSION = 1800;
-const DIRECT_PASS_MAX_BYTES = 350 * 1024;
+const MAX_DIMENSION = 1600;
+const DIRECT_PASS_MAX_BYTES = 120 * 1024;
+const CLIENT_COMPRESSION_QUALITY = 0.84;
+
+function formatBytesShort(bytes: number): string {
+  if (bytes >= 1024 * 1024) {
+    return `${(bytes / (1024 * 1024)).toFixed(1).replace('.', ',')} МБ`;
+  }
+  return `${Math.max(1, Math.round(bytes / 1024))} КБ`;
+}
+
+function estimateDataUrlBytes(dataUrl: string): number {
+  const commaIdx = dataUrl.indexOf(',');
+  if (commaIdx < 0) return dataUrl.length;
+  const base64Len = dataUrl.length - commaIdx - 1;
+  return Math.floor((base64Len * 3) / 4);
+}
 
 function readFileAsDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -181,24 +196,25 @@ function loadImageElement(src: string): Promise<HTMLImageElement> {
   });
 }
 
-async function prepareImageDataUrl(file: File): Promise<string> {
+async function prepareImageDataUrl(
+  file: File,
+): Promise<{ dataUrl: string; originalFileBytes: number }> {
   if (!ALLOWED_IMAGE_TYPES.has(file.type)) {
     throw new Error('Выберите изображение в формате JPG, PNG или WebP.');
   }
-  if (file.size > 15 * 1024 * 1024) {
-    throw new Error('Исходный файл слишком большой (максимум 15 МБ).');
+  if (file.size > 25 * 1024 * 1024) {
+    throw new Error('Исходный файл слишком большой (максимум 25 МБ).');
   }
 
   const rawDataUrl = await readFileAsDataUrl(file);
   const img = await loadImageElement(rawDataUrl);
 
-  // Preserve small, appropriately sized images as-is without recompression
-  if (
-    img.naturalWidth <= MAX_DIMENSION &&
-    img.naturalHeight <= MAX_DIMENSION &&
-    file.size <= DIRECT_PASS_MAX_BYTES
-  ) {
-    return rawDataUrl;
+  const withinDimensions =
+    img.naturalWidth <= MAX_DIMENSION && img.naturalHeight <= MAX_DIMENSION;
+
+  // Already tiny & within target dimensions — no need to re-encode on client
+  if (withinDimensions && file.size <= DIRECT_PASS_MAX_BYTES) {
+    return { dataUrl: rawDataUrl, originalFileBytes: file.size };
   }
 
   const scale = Math.min(1, MAX_DIMENSION / Math.max(img.naturalWidth, img.naturalHeight, 1));
@@ -209,15 +225,33 @@ async function prepareImageDataUrl(file: File): Promise<string> {
   canvas.width = width;
   canvas.height = height;
   const ctx = canvas.getContext('2d');
-  if (!ctx) return rawDataUrl;
+  if (!ctx) {
+    return { dataUrl: rawDataUrl, originalFileBytes: file.size };
+  }
   ctx.drawImage(img, 0, 0, width, height);
 
-  if (file.type === 'image/png') {
-    const pngUrl = canvas.toDataURL('image/png');
-    if (pngUrl.length < 3_500_000) return pngUrl;
+  // Prefer WebP (preserves transparency for PNGs and dramatically reduces size for photos)
+  const webpCandidate = canvas.toDataURL('image/webp', CLIENT_COMPRESSION_QUALITY);
+  let compressedDataUrl = webpCandidate.startsWith('data:image/webp')
+    ? webpCandidate
+    : file.type === 'image/png'
+      ? canvas.toDataURL('image/png')
+      : canvas.toDataURL('image/jpeg', CLIENT_COMPRESSION_QUALITY);
+
+  // If browser fell back to large uncompressed PNG, switch to JPEG
+  if (
+    compressedDataUrl.startsWith('data:image/png') &&
+    estimateDataUrlBytes(compressedDataUrl) > 1_200_000
+  ) {
+    compressedDataUrl = canvas.toDataURL('image/jpeg', CLIENT_COMPRESSION_QUALITY);
   }
-  const targetMime = file.type === 'image/webp' ? 'image/webp' : 'image/jpeg';
-  return canvas.toDataURL(targetMime, 0.85);
+
+  // If image wasn't resized and original is already smaller, keep original for server optimization
+  if (withinDimensions && estimateDataUrlBytes(compressedDataUrl) >= file.size) {
+    return { dataUrl: rawDataUrl, originalFileBytes: file.size };
+  }
+
+  return { dataUrl: compressedDataUrl, originalFileBytes: file.size };
 }
 
 export function moveItemInList<T extends { id: string }>(
@@ -326,7 +360,7 @@ export function MediaUrlField({
   const [showPresets, setShowPresets] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
-  const [uploadedOk, setUploadedOk] = useState(false);
+  const [uploadSummary, setUploadSummary] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -335,14 +369,28 @@ export function MediaUrlField({
     if (!file) return;
 
     setUploadError(null);
-    setUploadedOk(false);
+    setUploadSummary(null);
     setUploading(true);
     try {
       const prepared = await prepareImageDataUrl(file);
-      const url = await uploadMediaFile(prepared);
-      onChange(url);
+      const res = await uploadMediaFile(prepared.dataUrl);
+      onChange(res.url);
       setShowPresets(false);
-      setUploadedOk(true);
+
+      const finalBytes = res.optimizedBytes ?? estimateDataUrlBytes(prepared.dataUrl);
+      if (prepared.originalFileBytes > finalBytes * 1.05) {
+        const savedPct = Math.max(
+          1,
+          Math.round((1 - finalBytes / prepared.originalFileBytes) * 100),
+        );
+        setUploadSummary(
+          `Фото автоматически сжато и загружено: ${formatBytesShort(prepared.originalFileBytes)} → ${formatBytesShort(finalBytes)} (−${savedPct}%). Не забудьте нажать «Сохранить».`,
+        );
+      } else {
+        setUploadSummary(
+          `Фотография загружена (${formatBytesShort(finalBytes)}). Не забудьте нажать «Сохранить».`,
+        );
+      }
     } catch (err) {
       setUploadError(err instanceof Error ? err.message : 'Не удалось загрузить файл.');
     } finally {
@@ -368,6 +416,7 @@ export function MediaUrlField({
             disabled={uploading}
             onClick={() => fileInputRef.current?.click()}
             data-testid="media-upload-btn"
+          title="Фото автоматически сжимается в WebP до 1600px без заметной потери качества"
             className="inline-flex items-center gap-1 rounded-md border border-[#D8D0C5] bg-white px-2.5 py-1 text-xs font-semibold text-[#1A1714] transition-colors hover:border-[#1A1714] hover:bg-[#F3EFE8] disabled:opacity-50"
           >
             {uploading ? (
@@ -375,7 +424,7 @@ export function MediaUrlField({
             ) : (
               <Upload className="h-3.5 w-3.5 text-[#B86005]" />
             )}
-            {uploading ? 'Загрузка…' : 'Загрузить с ПК'}
+            {uploading ? 'Сжатие и загрузка…' : 'Загрузить с ПК'}
           </button>
           <button
             type="button"
@@ -388,13 +437,19 @@ export function MediaUrlField({
       </div>
 
       <div className="flex items-center gap-3">
-        <div className="h-11 w-14 shrink-0 overflow-hidden rounded-md border border-[#E5DFD5] bg-[#F3EFE8]">
+        <div
+          className={`h-11 w-14 shrink-0 overflow-hidden rounded-md border border-[#E5DFD5] ${
+            value.trim() === '/assets/LogoWhite.svg' ? 'bg-[#201813] p-1' : 'bg-[#F3EFE8]'
+          }`}
+        >
           {value ? (
             <img
               src={value}
               alt="Превью"
               referrerPolicy="no-referrer"
-              className="h-full w-full object-cover"
+              className={`h-full w-full ${
+                value.trim().endsWith('.svg') ? 'object-contain' : 'object-cover'
+              }`}
             />
           ) : null}
         </div>
@@ -402,7 +457,7 @@ export function MediaUrlField({
           type="text"
           value={value}
           onChange={(e) => {
-            setUploadedOk(false);
+            setUploadSummary(null);
             setUploadError(null);
             onChange(e.target.value);
           }}
@@ -411,10 +466,8 @@ export function MediaUrlField({
         />
       </div>
 
-      {uploadedOk && (
-        <p className="mt-1.5 text-xs font-medium text-[#15803D]">
-          Фотография загружена на сервер. Не забудьте нажать «Сохранить».
-        </p>
+      {uploadSummary && (
+        <p className="mt-1.5 text-xs font-medium text-[#15803D]">{uploadSummary}</p>
       )}
       {uploadError && (
         <p className="mt-1.5 text-xs font-medium text-[#B42318]">{uploadError}</p>
@@ -431,7 +484,7 @@ export function MediaUrlField({
                 onClick={() => {
                   onChange(preset.src);
                   setShowPresets(false);
-                  setUploadedOk(false);
+                  setUploadSummary(null);
                   setUploadError(null);
                 }}
                 className={`flex items-center gap-2 rounded-lg border p-1.5 text-left transition-colors ${
@@ -444,7 +497,13 @@ export function MediaUrlField({
                   src={preset.src}
                   alt={preset.label}
                   referrerPolicy="no-referrer"
-                  className="h-9 w-9 shrink-0 rounded object-cover"
+                  className={`h-9 w-9 shrink-0 rounded ${
+                    preset.src === '/assets/LogoWhite.svg'
+                      ? 'bg-[#201813] object-contain p-0.5'
+                      : preset.src.endsWith('.svg')
+                        ? 'bg-[#F3EFE8] object-contain p-0.5'
+                        : 'object-cover'
+                  }`}
                 />
                 <span className="line-clamp-2 text-[11px] font-medium leading-tight text-[#1A1714]">
                   {preset.label}

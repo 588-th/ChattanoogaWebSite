@@ -286,11 +286,21 @@ export function restoreBackupApi(
   });
 }
 
+export interface UploadMediaResult {
+  url: string;
+  filename: string;
+  originalBytes?: number;
+  optimizedBytes?: number;
+  width?: number;
+  height?: number;
+  format?: string;
+}
+
 export function uploadMediaApi(
   dataUrl: string,
   token: string,
-): Promise<{ url: string; filename: string }> {
-  return apiRequest<{ url: string; filename: string }>('/api/uploads', {
+): Promise<UploadMediaResult> {
+  return apiRequest<UploadMediaResult>('/api/uploads', {
     method: 'POST',
     token,
     body: { dataUrl },

@@ -1,7 +1,11 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import path from 'node:path';
 
-export const MAX_UPLOAD_BYTES = 5 * 1024 * 1024; // 5 MB decoded image limit
+export const MAX_UPLOAD_BYTES = 10 * 1024 * 1024; // 10 MB decoded image limit before compression
+export const MAX_IMAGE_DIMENSION = 1600;
+export const MAX_INPUT_PIXELS = 40_000_000; // 40 MP guard against decompression bombs
+export const UPLOAD_WEBP_QUALITY = 82;
 
 export type AllowedImageExt = 'jpg' | 'png' | 'webp';
 
@@ -11,8 +15,31 @@ export interface ParsedImageUpload {
   buffer: Buffer;
 }
 
+export interface OptimizedImageUpload extends ParsedImageUpload {
+  originalBytes: number;
+  optimizedBytes: number;
+  width: number;
+  height: number;
+  optimized: boolean;
+}
+
 const DATA_URL_REGEX = /^data:(image\/(?:jpeg|jpg|png|webp));base64,([A-Za-z0-9+/=\s]+)$/;
 const SAFE_UPLOAD_FILENAME_REGEX = /^upload-[a-z0-9-]{6,80}\.(jpg|png|webp)$/;
+const SAFE_ASSET_JPEG_REGEX = /^[a-zA-Z0-9_-]{1,100}\.jpe?g$/i;
+
+type SharpFactory = typeof import('sharp').default;
+let cachedSharp: SharpFactory | null | undefined;
+
+async function getSharp(): Promise<SharpFactory | null> {
+  if (cachedSharp !== undefined) return cachedSharp;
+  try {
+    const mod = await import('sharp');
+    cachedSharp = mod.default;
+  } catch {
+    cachedSharp = null;
+  }
+  return cachedSharp;
+}
 
 function detectMagicImageFormat(
   buf: Buffer,
@@ -58,7 +85,7 @@ export function parseAndValidateImageUpload(
 
   // Upper bound before regex to avoid excessive processing on giant strings
   if (dataUrl.length > Math.ceil(MAX_UPLOAD_BYTES * 1.45) + 128) {
-    return { ok: false, error: 'Размер изображения превышает 5 МБ.' };
+    return { ok: false, error: 'Размер изображения превышает 10 МБ.' };
   }
 
   const match = DATA_URL_REGEX.exec(dataUrl.trim());
@@ -80,7 +107,7 @@ export function parseAndValidateImageUpload(
     return { ok: false, error: 'Не удалось прочитать файл изображения.' };
   }
   if (buffer.length > MAX_UPLOAD_BYTES) {
-    return { ok: false, error: 'Размер изображения превышает 5 МБ.' };
+    return { ok: false, error: 'Размер изображения превышает 10 МБ.' };
   }
 
   const detected = detectMagicImageFormat(buffer);
@@ -108,6 +135,102 @@ export function parseAndValidateImageUpload(
   };
 }
 
+/**
+ * Automatically resizes oversized uploads (max 1600px), bakes EXIF orientation,
+ * strips metadata (GPS/camera EXIF), and converts to compact WebP without noticeable quality loss.
+ */
+export async function optimizeUploadedImage(
+  parsed: ParsedImageUpload,
+): Promise<{ ok: true; data: OptimizedImageUpload } | { ok: false; error: string }> {
+  const originalBytes = parsed.buffer.length;
+  const sharp = await getSharp();
+
+  if (!sharp) {
+    return {
+      ok: true,
+      data: {
+        ...parsed,
+        originalBytes,
+        optimizedBytes: originalBytes,
+        width: 0,
+        height: 0,
+        optimized: false,
+      },
+    };
+  }
+
+  try {
+    const metadata = await sharp(parsed.buffer, {
+      limitInputPixels: MAX_INPUT_PIXELS,
+      failOn: 'error',
+    }).metadata();
+
+    const srcWidth = metadata.width ?? 0;
+    const srcHeight = metadata.height ?? 0;
+    if (srcWidth <= 0 || srcHeight <= 0) {
+      return {
+        ok: false,
+        error: 'Не удалось определить размеры изображения. Файл может быть повреждён.',
+      };
+    }
+
+    const needsResize = srcWidth > MAX_IMAGE_DIMENSION || srcHeight > MAX_IMAGE_DIMENSION;
+    const needsRotate = Boolean(metadata.orientation && metadata.orientation !== 1);
+    const isSmallTransparentGraphic =
+      Boolean(metadata.hasAlpha) && Math.max(srcWidth, srcHeight) <= 512;
+
+    const { data: webpBuffer, info } = await sharp(parsed.buffer, {
+      limitInputPixels: MAX_INPUT_PIXELS,
+      failOn: 'error',
+    })
+      .rotate() // Auto-orient and strip EXIF/GPS metadata by default
+      .resize(MAX_IMAGE_DIMENSION, MAX_IMAGE_DIMENSION, {
+        fit: 'inside',
+        withoutEnlargement: true,
+      })
+      .webp({
+        quality: isSmallTransparentGraphic ? 88 : UPLOAD_WEBP_QUALITY,
+        alphaQuality: isSmallTransparentGraphic ? 95 : 85,
+        effort: 5,
+      })
+      .toBuffer({ resolveWithObject: true });
+
+    // Never inflate an already tiny / minimal image (e.g., 1x1 icon or pre-compressed tiny asset)
+    if (!needsResize && !needsRotate && webpBuffer.length >= originalBytes) {
+      return {
+        ok: true,
+        data: {
+          ...parsed,
+          originalBytes,
+          optimizedBytes: originalBytes,
+          width: srcWidth,
+          height: srcHeight,
+          optimized: false,
+        },
+      };
+    }
+
+    return {
+      ok: true,
+      data: {
+        ext: 'webp',
+        mime: 'image/webp',
+        buffer: webpBuffer,
+        originalBytes,
+        optimizedBytes: webpBuffer.length,
+        width: info.width,
+        height: info.height,
+        optimized: true,
+      },
+    };
+  } catch {
+    return {
+      ok: false,
+      error: 'Не удалось обработать изображение. Проверьте, что файл не повреждён.',
+    };
+  }
+}
+
 export function createSafeUploadFilename(ext: AllowedImageExt): string {
   const ts = Date.now().toString(36);
   const rand = crypto.randomBytes(8).toString('hex');
@@ -123,6 +246,25 @@ export function resolveConfinedUploadPath(uploadsDir: string, filename: string):
   const resolvedRoot = path.resolve(uploadsDir);
   const targetPath = path.resolve(resolvedRoot, filename);
   if (!targetPath.startsWith(resolvedRoot + path.sep)) {
+    return null;
+  }
+  return targetPath;
+}
+
+export function resolveConfinedWebpSiblingPath(
+  assetsDir: string,
+  jpegFilename: string,
+): string | null {
+  if (typeof jpegFilename !== 'string' || !SAFE_ASSET_JPEG_REGEX.test(jpegFilename)) {
+    return null;
+  }
+  const webpFilename = jpegFilename.replace(/\.jpe?g$/i, '.webp');
+  const resolvedRoot = path.resolve(assetsDir);
+  const targetPath = path.resolve(resolvedRoot, webpFilename);
+  if (!targetPath.startsWith(resolvedRoot + path.sep)) {
+    return null;
+  }
+  if (!fs.existsSync(targetPath)) {
     return null;
   }
   return targetPath;
