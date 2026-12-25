@@ -2,6 +2,8 @@ import { useMemo, useState } from 'react';
 import { SCHEDULE_HOURS, type DayKey } from '../../data/clubData';
 import { buildScheduleGrid, type ScheduleSlotRecord, type ValidHour } from '../../data/cmsSchema';
 import { useSiteContent } from '../../context/SiteContentContext';
+import { DecoDivider } from '../common/DecoDivider';
+import { Reveal } from '../common/Reveal';
 
 function formatSlotTimeRange(slot: ScheduleSlotRecord): string {
   if (slot.timeRange.trim()) return slot.timeRange.trim();
@@ -54,15 +56,20 @@ export function ScheduleSection() {
   return (
     <section id="schedule" className="border-b border-[#DFD3C1] bg-[#EDE4D4]/65 py-16 sm:py-20">
       <div className="mx-auto max-w-6xl px-4 sm:px-6 lg:px-8">
-        <div className="max-w-3xl">
-          <p className="text-sm font-medium text-[#A65206]">{siteConfig.scheduleEyebrow}</p>
-          <h2 className="mt-2 font-display text-3xl font-bold tracking-tight text-[#231B15] sm:text-4xl">
-            Когда мы собираемся
-          </h2>
-          <p className="mt-3 text-sm leading-relaxed text-[#52463B] sm:text-[15px]">
-            {siteConfig.scheduleDescription}
-          </p>
-        </div>
+        <Reveal>
+          <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
+            <div>
+              <p className="text-sm font-medium text-[#A65206]">{siteConfig.scheduleEyebrow}</p>
+              <h2 className="mt-2 font-display text-3xl font-bold tracking-tight text-[#231B15] sm:text-4xl">
+                Когда мы собираемся
+              </h2>
+              <DecoDivider className="mt-4 max-w-[180px]" />
+            </div>
+
+            <p className="max-w-md text-sm leading-relaxed text-[#52463B] sm:text-[15px] lg:text-right">
+              {siteConfig.scheduleDescription}
+            </p>
+          </div>
 
         {/* Mobile & tablet responsive day-by-day layout (no horizontal scrolling) */}
         <div className="mt-7 lg:hidden" data-testid="schedule-mobile">
@@ -280,6 +287,7 @@ export function ScheduleSection() {
             </tbody>
           </table>
         </div>
+        </Reveal>
       </div>
     </section>
   );

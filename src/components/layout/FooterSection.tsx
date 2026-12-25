@@ -28,9 +28,9 @@ export function FooterSection() {
   return (
     <footer
       id="contacts"
-      className="bg-[#19120E] text-[#FAF4E8] selection:bg-[#D97214]/70 selection:text-[#FAF4E8]"
+      className="surface-jazz-grain overflow-hidden border-t border-[#3A2D24] bg-[#19120E] text-[#FAF4E8] selection:bg-[#D97214]/70 selection:text-[#FAF4E8]"
     >
-      <div className="mx-auto max-w-6xl px-4 py-14 sm:px-6 sm:py-16 lg:px-8">
+      <div className="relative mx-auto max-w-6xl px-4 py-14 sm:px-6 sm:py-16 lg:px-8">
         <div className="grid grid-cols-1 gap-10 lg:grid-cols-12 lg:items-start">
           <div className="flex flex-col gap-5 sm:flex-row sm:items-start lg:col-span-7">
             {isBuiltinVectorLogo(siteConfig.logo) ? (
@@ -81,8 +81,8 @@ export function FooterSection() {
                   rel="noopener noreferrer"
                   className={
                     social.isPrimary
-                      ? 'inline-flex min-h-11 shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-lg bg-[#B85A06] px-5 py-2.5 text-sm font-semibold text-white transition-colors duration-150 hover:bg-[#9E4C05] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white'
-                      : 'inline-flex min-h-11 shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-white/25 bg-white/5 px-5 py-2.5 text-sm font-semibold text-[#FAF4E8] transition-colors duration-150 hover:border-[#F2A149] hover:bg-white/10 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#F2A149]'
+                      ? 'inline-flex min-h-11 shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-lg bg-[#B85A06] px-5 py-2.5 text-sm font-semibold text-white transition-all duration-150 hover:-translate-y-0.5 hover:bg-[#9E4C05] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white'
+                      : 'inline-flex min-h-11 shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-white/25 bg-white/5 px-5 py-2.5 text-sm font-semibold text-[#FAF4E8] transition-all duration-150 hover:-translate-y-0.5 hover:border-[#F2A149] hover:bg-white/10 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#F2A149]'
                   }
                 >
                   <span>{social.name}</span>

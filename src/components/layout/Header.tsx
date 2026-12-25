@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { ArrowUpRight, Menu, SlidersHorizontal, X } from 'lucide-react';
 import { useSiteContent } from '../../context/SiteContentContext';
 import type { SiteSectionKey } from '../../data/cmsSchema';
@@ -16,9 +16,12 @@ const NAV_LINKS: ReadonlyArray<{ key: SiteSectionKey; href: string; label: strin
 
 export function Header() {
   const [menuOpen, setMenuOpen] = useState(false);
+  const [activeKey, setActiveKey] = useState<SiteSectionKey | null>(null);
+  const [scrolled, setScrolled] = useState(false);
   const { content, isAdmin, openAdminPanel } = useSiteContent();
   const { siteConfig, socialLinks } = content;
   const headerSocials = socialLinks.filter((link) => link.showInHeader);
+  const hiddenSectionsKey = (siteConfig.hiddenSections ?? []).join(',');
   const hiddenSections = new Set(siteConfig.hiddenSections ?? []);
   const visibleNavLinks = NAV_LINKS.filter((link) => !hiddenSections.has(link.key));
 
@@ -28,8 +31,69 @@ export function Header() {
   const showAnnouncement = Boolean(siteConfig.announcementEnabled && announcementText.length > 0);
   const isExternalAnnouncementLink = announcementLinkUrl.startsWith('https://');
 
+  // Track scrolled elevation and active section in viewport (scroll-spy)
+  useEffect(() => {
+    const handleScroll = () => {
+      const y = window.scrollY;
+      setScrolled(y > 24);
+
+      if (y < 220) {
+        setActiveKey(null);
+        return;
+      }
+
+      const hiddenSet = new Set(hiddenSectionsKey ? hiddenSectionsKey.split(',') : []);
+      const tracked = NAV_LINKS.filter((link) => !hiddenSet.has(link.key));
+      const offset = 150;
+      let current: SiteSectionKey | null = null;
+
+      for (const link of tracked) {
+        const el = document.getElementById(link.key);
+        if (!el) continue;
+        const rect = el.getBoundingClientRect();
+        if (rect.top <= offset) {
+          current = link.key;
+        }
+      }
+
+      // If scrolled near very bottom, mark last visible nav link active
+      if (
+        tracked.length > 0 &&
+        window.innerHeight + y >= document.documentElement.scrollHeight - 48
+      ) {
+        current = tracked[tracked.length - 1].key;
+      }
+
+      setActiveKey(current);
+    };
+
+    handleScroll();
+    window.addEventListener('scroll', handleScroll, { passive: true });
+    window.addEventListener('resize', handleScroll, { passive: true });
+    return () => {
+      window.removeEventListener('scroll', handleScroll);
+      window.removeEventListener('resize', handleScroll);
+    };
+  }, [hiddenSectionsKey]);
+
+  // Close mobile menu on Escape
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setMenuOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [menuOpen]);
+
   return (
-    <header className="sticky top-0 z-40 border-b border-white/10 bg-[#201813]/95 text-[#FAF4E8] backdrop-blur-sm selection:bg-[#D97214]/70 selection:text-[#FAF4E8]">
+    <header
+      className={`sticky top-0 z-40 border-b bg-[#201813]/95 text-[#FAF4E8] backdrop-blur-sm transition-shadow duration-200 selection:bg-[#D97214]/70 selection:text-[#FAF4E8] ${
+        scrolled
+          ? 'border-white/14 shadow-[0_8px_24px_rgba(15,10,7,0.34)]'
+          : 'border-white/10'
+      }`}
+    >
       {showAnnouncement && (
         <div
           data-testid="announcement-banner"
@@ -71,19 +135,28 @@ export function Header() {
           </span>
         </a>
 
-        <nav
-          aria-label="Основная навигация"
-          className="hidden items-center gap-7 lg:flex"
-        >
-          {visibleNavLinks.map((link) => (
-            <a
-              key={link.href}
-              href={link.href}
-              className="shrink-0 whitespace-nowrap text-sm font-medium text-[#D9CEBE] transition-colors duration-150 hover:text-white hover:underline hover:decoration-[#F2A149] hover:underline-offset-8 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#F2A149]"
-            >
-              {link.label}
-            </a>
-          ))}
+        <nav aria-label="Основная навигация" className="hidden items-center gap-7 lg:flex">
+          {visibleNavLinks.map((link) => {
+            const isActive = activeKey === link.key;
+            return (
+              <a
+                key={link.href}
+                href={link.href}
+                aria-current={isActive ? 'location' : undefined}
+                className={`relative shrink-0 whitespace-nowrap py-1 text-sm font-medium transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#F2A149] ${
+                  isActive ? 'text-white' : 'text-[#D9CEBE] hover:text-white'
+                }`}
+              >
+                {link.label}
+                <span
+                  aria-hidden="true"
+                  className={`pointer-events-none absolute inset-x-0 -bottom-0.5 h-[2px] rounded-full bg-[#F2A149] transition-all duration-200 ease-out ${
+                    isActive ? 'scale-x-100 opacity-100' : 'scale-x-0 opacity-0'
+                  }`}
+                />
+              </a>
+            );
+          })}
         </nav>
 
         <div className="flex shrink-0 items-center gap-1.5 sm:gap-2.5">
@@ -95,7 +168,7 @@ export function Header() {
               rel="noopener noreferrer"
               aria-label={social.name}
               title={social.name}
-              className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-white/20 bg-white/5 text-[#FAF4E8] transition-colors duration-150 hover:border-[#F2A149] hover:bg-[#F2A149]/15 hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#F2A149] sm:h-10 sm:w-10"
+              className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-white/20 bg-white/5 text-[#FAF4E8] transition-all duration-150 hover:-translate-y-0.5 hover:border-[#F2A149] hover:bg-[#F2A149]/15 hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#F2A149] sm:h-10 sm:w-10"
             >
               <SocialIcon social={social} className="h-[18px] w-[18px]" />
             </a>
@@ -135,39 +208,63 @@ export function Header() {
         </div>
       </div>
 
-      {menuOpen && (
-        <nav
-          id="mobile-nav"
-          aria-label="Мобильная навигация"
-          className="border-t border-white/10 bg-[#201813] px-4 py-4 lg:hidden"
-        >
-          <div className="flex flex-col gap-1">
-            {visibleNavLinks.map((link) => (
-              <a
-                key={link.href}
-                href={link.href}
-                onClick={() => setMenuOpen(false)}
-                className="flex min-h-11 items-center rounded-lg px-3 text-base font-medium text-[#FAF4E8] transition-colors hover:bg-white/10"
-              >
-                {link.label}
-              </a>
-            ))}
-            {isAdmin && (
-              <button
-                type="button"
-                onClick={() => {
-                  setMenuOpen(false);
-                  openAdminPanel();
-                }}
-                className="mt-1 flex min-h-11 items-center gap-2 rounded-lg bg-[#B85A06] px-3 text-left text-sm font-semibold text-white"
-              >
-                <SlidersHorizontal className="h-4 w-4" aria-hidden="true" />
-                Редактор сайта
-              </button>
-            )}
-          </div>
-        </nav>
-      )}
+      {/* Smooth collapsible mobile navigation */}
+      <div
+        id="mobile-nav"
+        aria-hidden={!menuOpen}
+        className={`grid transition-[grid-template-rows,opacity] duration-200 ease-out lg:hidden ${
+          menuOpen ? 'grid-rows-[1fr] opacity-100' : 'pointer-events-none grid-rows-[0fr] opacity-0'
+        }`}
+      >
+        <div className="overflow-hidden">
+          <nav
+            aria-label="Мобильная навигация"
+            className="border-t border-white/10 bg-[#201813] px-4 py-3.5"
+          >
+            <div className="flex flex-col gap-1">
+              {visibleNavLinks.map((link) => {
+                const isActive = activeKey === link.key;
+                return (
+                  <a
+                    key={link.href}
+                    href={link.href}
+                    tabIndex={menuOpen ? 0 : -1}
+                    aria-current={isActive ? 'location' : undefined}
+                    onClick={() => setMenuOpen(false)}
+                    className={`flex min-h-11 items-center justify-between rounded-lg px-3 text-base font-medium transition-colors ${
+                      isActive
+                        ? 'bg-white/10 text-[#F2A149]'
+                        : 'text-[#FAF4E8] hover:bg-white/10'
+                    }`}
+                  >
+                    <span>{link.label}</span>
+                    {isActive && (
+                      <span
+                        aria-hidden="true"
+                        className="h-1.5 w-1.5 rotate-45 bg-[#F2A149]"
+                      />
+                    )}
+                  </a>
+                );
+              })}
+              {isAdmin && (
+                <button
+                  type="button"
+                  tabIndex={menuOpen ? 0 : -1}
+                  onClick={() => {
+                    setMenuOpen(false);
+                    openAdminPanel();
+                  }}
+                  className="mt-1.5 flex min-h-11 items-center gap-2 rounded-lg bg-[#B85A06] px-3 text-left text-sm font-semibold text-white"
+                >
+                  <SlidersHorizontal className="h-4 w-4" aria-hidden="true" />
+                  Редактор сайта
+                </button>
+              )}
+            </div>
+          </nav>
+        </div>
+      </div>
     </header>
   );
 }

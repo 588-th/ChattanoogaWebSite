@@ -1,5 +1,6 @@
-import { lazy, Suspense } from 'react';
+import { lazy, Suspense, useCallback, useState } from 'react';
 import { ErrorBoundary } from './components/common/ErrorBoundary';
+import { BackToTopButton } from './components/common/BackToTopButton';
 import { SiteContentProvider, useSiteContent } from './context/SiteContentContext';
 import { Header } from './components/layout/Header';
 import { HeroSection } from './components/sections/HeroSection';
@@ -19,21 +20,40 @@ const AdminPanel = lazy(() =>
 function PageContent() {
   const { content, adminPanelOpen } = useSiteContent();
   const hidden = new Set(content.siteConfig.hiddenSections ?? []);
+  const [preselectedDirection, setPreselectedDirection] = useState<{
+    name: string;
+    token: number;
+  } | null>(null);
+
+  const handleSelectDirection = useCallback((directionName: string) => {
+    setPreselectedDirection({ name: directionName, token: Date.now() });
+    const signupEl = document.getElementById('signup');
+    if (signupEl) {
+      const prefersReduced =
+        window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
+      signupEl.scrollIntoView({ behavior: prefersReduced ? 'auto' : 'smooth', block: 'start' });
+    }
+  }, []);
 
   return (
     <div className="min-h-screen bg-[#F5EFE4] text-[#231B15]">
       <Header />
       <main>
         <HeroSection />
-        {!hidden.has('intake') && <DirectionsSection />}
+        {!hidden.has('intake') && (
+          <DirectionsSection onSelectDirection={handleSelectDirection} />
+        )}
         {!hidden.has('schedule') && <ScheduleSection />}
         {!hidden.has('venues') && <VenuesSection />}
         {!hidden.has('events') && <EventsCarousel />}
         {!hidden.has('gallery') && <GallerySection />}
         {!hidden.has('faq') && <FaqSection />}
-        {!hidden.has('signup') && <SignupSection />}
+        {!hidden.has('signup') && (
+          <SignupSection preselectedDirection={preselectedDirection} />
+        )}
       </main>
       <FooterSection />
+      <BackToTopButton />
       {adminPanelOpen && (
         <Suspense fallback={null}>
           <AdminPanel />
