@@ -12,6 +12,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { CLUB_MEDIA_PRESETS, type SiteConfigData, type SiteSectionKey } from '../../data/cmsSchema';
+import type { MediaLibraryItem } from '../../data/apiService';
 import { useSiteContent } from '../../context/SiteContentContext';
 
 export interface AdminFooterAction {
@@ -154,19 +155,20 @@ export function SectionIntroEditor({
   );
 }
 
-const ALLOWED_IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+const ALLOWED_IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/svg+xml']);
 const MAX_DIMENSION = 2200;
+const MAX_SVG_BYTES = 2 * 1024 * 1024;
 const DIRECT_PASS_MAX_BYTES = 9 * 1024 * 1024; // Send untouched original to server sharp for a single clean pass
 const CLIENT_COMPRESSION_QUALITY = 0.93;
 
-function formatBytesShort(bytes: number): string {
+export function formatBytesShort(bytes: number): string {
   if (bytes >= 1024 * 1024) {
     return `${(bytes / (1024 * 1024)).toFixed(1).replace('.', ',')} МБ`;
   }
   return `${Math.max(1, Math.round(bytes / 1024))} КБ`;
 }
 
-function estimateDataUrlBytes(dataUrl: string): number {
+export function estimateDataUrlBytes(dataUrl: string): number {
   const commaIdx = dataUrl.indexOf(',');
   if (commaIdx < 0) return dataUrl.length;
   const base64Len = dataUrl.length - commaIdx - 1;
@@ -197,12 +199,29 @@ function loadImageElement(src: string): Promise<HTMLImageElement> {
   });
 }
 
-async function prepareImageDataUrl(
+export async function prepareImageDataUrl(
   file: File,
 ): Promise<{ dataUrl: string; originalFileBytes: number }> {
-  if (!ALLOWED_IMAGE_TYPES.has(file.type)) {
-    throw new Error('Выберите изображение в формате JPG, PNG или WebP.');
+  const isSvg =
+    file.type === 'image/svg+xml' ||
+    (!file.type && file.name.toLowerCase().endsWith('.svg'));
+
+  if (!isSvg && !ALLOWED_IMAGE_TYPES.has(file.type)) {
+    throw new Error('Выберите изображение в формате JPG, PNG, WebP или SVG.');
   }
+  if (isSvg) {
+    if (file.size > MAX_SVG_BYTES) {
+      throw new Error('SVG-файл слишком большой (максимум 2 МБ).');
+    }
+    const rawDataUrl = await readFileAsDataUrl(file);
+    // Normalize MIME prefix if browser omitted image/svg+xml on readAsDataURL
+    const normalized = rawDataUrl.replace(
+      /^data:(?:application\/octet-stream|text\/plain|);base64,/,
+      'data:image/svg+xml;base64,',
+    );
+    return { dataUrl: normalized, originalFileBytes: file.size };
+  }
+
   if (file.size > 25 * 1024 * 1024) {
     throw new Error('Исходный файл слишком большой (максимум 25 МБ).');
   }
@@ -357,12 +376,46 @@ export function MediaUrlField({
   value: string;
   onChange: (next: string) => void;
 }) {
-  const { uploadMediaFile } = useSiteContent();
-  const [showPresets, setShowPresets] = useState(false);
+  const { uploadMediaFile, fetchMediaLibrary } = useSiteContent();
+  const [showLibrary, setShowLibrary] = useState(false);
+  const [libraryItems, setLibraryItems] = useState<MediaLibraryItem[] | null>(null);
+  const [loadingLibrary, setLoadingLibrary] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [uploadSummary, setUploadSummary] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const loadLibrary = async () => {
+    setLoadingLibrary(true);
+    try {
+      const res = await fetchMediaLibrary();
+      setLibraryItems(res.items);
+    } catch {
+      // Fallback to built-in presets if the media library request fails
+      setLibraryItems(
+        CLUB_MEDIA_PRESETS.map((preset) => ({
+          id: preset.src,
+          url: preset.src,
+          label: preset.label,
+          source: 'builtin',
+          format: preset.src.toLowerCase().endsWith('.svg') ? 'svg' : 'jpg',
+          bytes: 0,
+          createdAt: null,
+          deletable: false,
+          usedIn: [],
+        })),
+      );
+    } finally {
+      setLoadingLibrary(false);
+    }
+  };
+
+  useEffect(() => {
+    if (showLibrary) {
+      void loadLibrary();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showLibrary]);
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -376,7 +429,8 @@ export function MediaUrlField({
       const prepared = await prepareImageDataUrl(file);
       const res = await uploadMediaFile(prepared.dataUrl);
       onChange(res.url);
-      setShowPresets(false);
+      setShowLibrary(false);
+      setLibraryItems(null);
 
       const finalBytes = res.optimizedBytes ?? estimateDataUrlBytes(prepared.dataUrl);
       if (prepared.originalFileBytes > finalBytes * 1.05) {
@@ -385,11 +439,11 @@ export function MediaUrlField({
           Math.round((1 - finalBytes / prepared.originalFileBytes) * 100),
         );
         setUploadSummary(
-          `Фото автоматически сжато и загружено: ${formatBytesShort(prepared.originalFileBytes)} → ${formatBytesShort(finalBytes)} (−${savedPct}%). Не забудьте нажать «Сохранить».`,
+          `Фото сжато, сохранено в медиатеку и подставлено: ${formatBytesShort(prepared.originalFileBytes)} → ${formatBytesShort(finalBytes)} (−${savedPct}%). Не забудьте нажать «Сохранить».`,
         );
       } else {
         setUploadSummary(
-          `Фотография загружена (${formatBytesShort(finalBytes)}). Не забудьте нажать «Сохранить».`,
+          `Файл сохранён в медиатеку и подставлен (${formatBytesShort(finalBytes)}). Не забудьте нажать «Сохранить».`,
         );
       }
     } catch (err) {
@@ -397,6 +451,68 @@ export function MediaUrlField({
     } finally {
       setUploading(false);
     }
+  };
+
+  const uploadedItems = (libraryItems ?? []).filter((item) => item.source === 'upload');
+  const builtinItems: MediaLibraryItem[] =
+    libraryItems !== null
+      ? libraryItems.filter((item) => item.source === 'builtin')
+      : CLUB_MEDIA_PRESETS.map((preset) => ({
+          id: preset.src,
+          url: preset.src,
+          label: preset.label,
+          source: 'builtin',
+          format: preset.src.toLowerCase().endsWith('.svg') ? 'svg' : 'jpg',
+          bytes: 0,
+          createdAt: null,
+          deletable: false,
+          usedIn: [],
+        }));
+
+  const renderPickerButton = (item: MediaLibraryItem) => {
+    const selected = value === item.url;
+    const isSvg = item.url.toLowerCase().endsWith('.svg');
+    const isWhiteLogo = item.url === '/assets/LogoWhite.svg';
+    return (
+      <button
+        key={item.id}
+        type="button"
+        onClick={() => {
+          onChange(item.url);
+          setShowLibrary(false);
+          setUploadSummary(null);
+          setUploadError(null);
+        }}
+        className={`flex items-center gap-2 rounded-lg border p-1.5 text-left transition-colors ${
+          selected
+            ? 'border-[#E37A09] bg-[#FFF4E6]'
+            : 'border-[#E5DFD5] bg-white hover:border-[#1A1714]'
+        }`}
+      >
+        <img
+          src={item.url}
+          alt={item.label}
+          referrerPolicy="no-referrer"
+          className={`h-9 w-9 shrink-0 rounded ${
+            isWhiteLogo
+              ? 'bg-[#201813] object-contain p-0.5'
+              : isSvg
+                ? 'bg-[#F3EFE8] object-contain p-0.5'
+                : 'object-cover'
+          }`}
+        />
+        <div className="min-w-0 flex-1">
+          <span className="line-clamp-2 block text-[11px] font-medium leading-tight text-[#1A1714]">
+            {item.label}
+          </span>
+          {item.source === 'upload' && item.bytes > 0 && (
+            <span className="mt-0.5 block text-[10px] text-[#7A7269]">
+              {item.format.toUpperCase()} · {formatBytesShort(item.bytes)}
+            </span>
+          )}
+        </div>
+      </button>
+    );
   };
 
   return (
@@ -407,7 +523,7 @@ export function MediaUrlField({
           <input
             ref={fileInputRef}
             type="file"
-            accept="image/jpeg,image/png,image/webp"
+            accept="image/jpeg,image/png,image/webp,image/svg+xml,.svg"
             onChange={handleFileChange}
             data-testid="media-upload-input"
             className="hidden"
@@ -417,7 +533,7 @@ export function MediaUrlField({
             disabled={uploading}
             onClick={() => fileInputRef.current?.click()}
             data-testid="media-upload-btn"
-            title="Фото автоматически сжимается в WebP до 2200px с сохранением высокого качества"
+            title="Поддерживаются JPG, PNG, WebP (сжатие до 2200px) и векторные SVG"
             className="inline-flex items-center gap-1 rounded-md border border-[#D8D0C5] bg-white px-2.5 py-1 text-xs font-semibold text-[#1A1714] transition-colors hover:border-[#1A1714] hover:bg-[#F3EFE8] disabled:opacity-50"
           >
             {uploading ? (
@@ -429,10 +545,11 @@ export function MediaUrlField({
           </button>
           <button
             type="button"
-            onClick={() => setShowPresets((prev) => !prev)}
+            onClick={() => setShowLibrary((prev) => !prev)}
+            data-testid="media-library-picker-toggle"
             className="text-xs font-medium text-[#B86005] underline decoration-[#B86005]/40 underline-offset-4 hover:text-[#E37A09]"
           >
-            {showPresets ? 'Скрыть фото клуба' : 'Выбрать из фото клуба'}
+            {showLibrary ? 'Скрыть медиатеку' : 'Выбрать из медиатеки'}
           </button>
         </div>
       </div>
@@ -474,44 +591,39 @@ export function MediaUrlField({
         <p className="mt-1.5 text-xs font-medium text-[#B42318]">{uploadError}</p>
       )}
 
-      {showPresets && (
-        <div className="mt-2.5 grid grid-cols-2 gap-2 rounded-xl border border-[#E5DFD5] bg-[#FAF8F4] p-2.5 sm:grid-cols-4">
-          {CLUB_MEDIA_PRESETS.map((preset) => {
-            const selected = value === preset.src;
-            return (
-              <button
-                key={preset.src}
-                type="button"
-                onClick={() => {
-                  onChange(preset.src);
-                  setShowPresets(false);
-                  setUploadSummary(null);
-                  setUploadError(null);
-                }}
-                className={`flex items-center gap-2 rounded-lg border p-1.5 text-left transition-colors ${
-                  selected
-                    ? 'border-[#E37A09] bg-[#FFF4E6]'
-                    : 'border-[#E5DFD5] bg-white hover:border-[#1A1714]'
-                }`}
-              >
-                <img
-                  src={preset.src}
-                  alt={preset.label}
-                  referrerPolicy="no-referrer"
-                  className={`h-9 w-9 shrink-0 rounded ${
-                    preset.src === '/assets/LogoWhite.svg'
-                      ? 'bg-[#201813] object-contain p-0.5'
-                      : preset.src.endsWith('.svg')
-                        ? 'bg-[#F3EFE8] object-contain p-0.5'
-                        : 'object-cover'
-                  }`}
-                />
-                <span className="line-clamp-2 text-[11px] font-medium leading-tight text-[#1A1714]">
-                  {preset.label}
-                </span>
-              </button>
-            );
-          })}
+      {showLibrary && (
+        <div
+          data-testid="media-library-picker"
+          className="mt-2.5 space-y-3 rounded-xl border border-[#E5DFD5] bg-[#FAF8F4] p-3"
+        >
+          {loadingLibrary && libraryItems === null ? (
+            <div className="flex items-center gap-2 py-2 text-xs text-[#6E665D]">
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-[#E37A09]" />
+              Загружаем медиатеку…
+            </div>
+          ) : (
+            <>
+              {uploadedItems.length > 0 && (
+                <div>
+                  <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-[#7A7269]">
+                    Загруженные с ПК ({uploadedItems.length})
+                  </p>
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                    {uploadedItems.map(renderPickerButton)}
+                  </div>
+                </div>
+              )}
+
+              <div>
+                <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-[#7A7269]">
+                  Встроенные файлы клуба ({builtinItems.length})
+                </p>
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                  {builtinItems.map(renderPickerButton)}
+                </div>
+              </div>
+            </>
+          )}
         </div>
       )}
     </div>

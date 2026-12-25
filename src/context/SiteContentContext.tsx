@@ -33,6 +33,7 @@ import {
   deleteDirectionApi,
   deleteFaqItemApi,
   deleteGalleryItemApi,
+  deleteMediaFileApi,
   deletePricingOptionApi,
   deleteScheduleSlotApi,
   deleteSocialLinkApi,
@@ -43,6 +44,7 @@ import {
   fetchApplicationsApi,
   fetchAuditLogsApi,
   fetchAuthStatus,
+  fetchMediaLibraryApi,
   fetchSiteContent,
   loginAdmin,
   logoutAdmin,
@@ -69,6 +71,7 @@ import {
   type AuditLogEntry,
   type AuthStatusResponse,
   type AuthUserSummary,
+  type MediaLibraryResponse,
   type PublicAdminUser,
   type SiteBackupPayload,
   type UploadMediaResult,
@@ -82,6 +85,7 @@ export type AdminTabKey =
   | 'venues'
   | 'events'
   | 'gallery'
+  | 'media'
   | 'faq'
   | 'applications'
   | 'stats'
@@ -151,6 +155,8 @@ interface SiteContentContextValue {
   deleteSocialLink: (id: string) => Promise<void>;
   reorderItems: (collection: ReorderCollectionKey, orderedIds: string[]) => Promise<void>;
   uploadMediaFile: (dataUrl: string) => Promise<UploadMediaResult>;
+  fetchMediaLibrary: () => Promise<MediaLibraryResponse>;
+  deleteMediaFile: (filename: string) => Promise<MediaLibraryResponse>;
   exportBackup: () => Promise<SiteBackupPayload>;
   restoreBackup: (payload: unknown) => Promise<void>;
 }
@@ -561,6 +567,19 @@ export function SiteContentProvider({ children }: { children: ReactNode }) {
     [requireToken],
   );
 
+  const fetchMediaLibrary = useCallback(async (): Promise<MediaLibraryResponse> => {
+    const token = requireToken();
+    return fetchMediaLibraryApi(token);
+  }, [requireToken]);
+
+  const deleteMediaFile = useCallback(
+    async (filename: string): Promise<MediaLibraryResponse> => {
+      const token = requireToken();
+      return deleteMediaFileApi(filename, token);
+    },
+    [requireToken],
+  );
+
   const exportBackup = useCallback(async (): Promise<SiteBackupPayload> => {
     const token = requireToken();
     return downloadBackupApi(token);
@@ -655,6 +674,8 @@ export function SiteContentProvider({ children }: { children: ReactNode }) {
       deleteSocialLink,
       reorderItems,
       uploadMediaFile,
+      fetchMediaLibrary,
+      deleteMediaFile,
       exportBackup,
       restoreBackup,
     }),
@@ -706,6 +727,8 @@ export function SiteContentProvider({ children }: { children: ReactNode }) {
       deleteSocialLink,
       reorderItems,
       uploadMediaFile,
+      fetchMediaLibrary,
+      deleteMediaFile,
       exportBackup,
       restoreBackup,
     ],

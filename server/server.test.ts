@@ -411,20 +411,69 @@ test('upload magic-byte validator accepts valid JPG/PNG/WebP and rejects SVG, sp
   );
   assert.equal(webp.ok, true);
 
-  // SVG MUST be rejected (XSS risk)
-  const svgB64 = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>').toString('base64');
-  assert.equal(parseAndValidateImageUpload(`data:image/svg+xml;base64,${svgB64}`).ok, false);
+  // Malicious SVG payloads MUST be rejected (XSS / XXE / external resource risk)
+  const xssSvgB64 = Buffer.from(
+    '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>',
+  ).toString('base64');
+  assert.equal(parseAndValidateImageUpload(`data:image/svg+xml;base64,${xssSvgB64}`).ok, false);
+
+  const onloadSvgB64 = Buffer.from(
+    '<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"><rect width="10" height="10"/></svg>',
+  ).toString('base64');
+  assert.equal(parseAndValidateImageUpload(`data:image/svg+xml;base64,${onloadSvgB64}`).ok, false);
+
+  const foreignObjSvgB64 = Buffer.from(
+    '<svg xmlns="http://www.w3.org/2000/svg"><foreignObject><body xmlns="http://www.w3.org/1999/xhtml"><img src=x onerror=alert(1)></body></foreignObject></svg>',
+  ).toString('base64');
+  assert.equal(parseAndValidateImageUpload(`data:image/svg+xml;base64,${foreignObjSvgB64}`).ok, false);
+
+  const doctypeSvgB64 = Buffer.from(
+    '<!DOCTYPE svg [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><svg xmlns="http://www.w3.org/2000/svg">&xxe;</svg>',
+  ).toString('base64');
+  assert.equal(parseAndValidateImageUpload(`data:image/svg+xml;base64,${doctypeSvgB64}`).ok, false);
+
+  const externalHrefSvgB64 = Buffer.from(
+    '<svg xmlns="http://www.w3.org/2000/svg"><image href="https://evil.example/track.png" width="10" height="10"/></svg>',
+  ).toString('base64');
+  assert.equal(parseAndValidateImageUpload(`data:image/svg+xml;base64,${externalHrefSvgB64}`).ok, false);
+
+  // Clean vector SVG (including internal #id defs & styles) MUST be accepted
+  const cleanSvgB64 = Buffer.from(
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><defs><linearGradient id="g"><stop offset="0%" stop-color="#fff"/></linearGradient></defs><rect width="100" height="100" fill="url(#g)"/></svg>',
+  ).toString('base64');
+  const cleanSvg = parseAndValidateImageUpload(`data:image/svg+xml;base64,${cleanSvgB64}`);
+  assert.equal(cleanSvg.ok, true);
+  if (cleanSvg.ok) {
+    assert.equal(cleanSvg.data.ext, 'svg');
+    assert.equal(cleanSvg.data.mime, 'image/svg+xml');
+  }
+
+  // Real bundled club SVG logos MUST pass validation cleanly
+  const logoWhite = fs.readFileSync(path.resolve(process.cwd(), 'public/assets/LogoWhite.svg'));
+  assert.equal(
+    parseAndValidateImageUpload(`data:image/svg+xml;base64,${logoWhite.toString('base64')}`).ok,
+    true,
+  );
+  const logoBlack = fs.readFileSync(path.resolve(process.cwd(), 'public/assets/LogoBlack.svg'));
+  assert.equal(
+    parseAndValidateImageUpload(`data:image/svg+xml;base64,${logoBlack.toString('base64')}`).ok,
+    true,
+  );
+
   // Spoofed MIME (SVG bytes claiming to be PNG) MUST be rejected
-  assert.equal(parseAndValidateImageUpload(`data:image/png;base64,${svgB64}`).ok, false);
-  // Mismatched MIME (PNG bytes claiming to be JPEG) MUST be rejected
+  assert.equal(parseAndValidateImageUpload(`data:image/png;base64,${cleanSvgB64}`).ok, false);
+  // Mismatched MIME (PNG bytes claiming to be JPEG or SVG) MUST be rejected
   assert.equal(parseAndValidateImageUpload(`data:image/jpeg;base64,${TINY_PNG_BASE64}`).ok, false);
+  assert.equal(parseAndValidateImageUpload(`data:image/svg+xml;base64,${TINY_PNG_BASE64}`).ok, false);
 
   // Path confinement checks
   assert.equal(isSafeUploadFilename('upload-abc12345-deadbeef.png'), true);
+  assert.equal(isSafeUploadFilename('upload-abc12345-deadbeef.svg'), true);
   assert.equal(isSafeUploadFilename('../secret.png'), false);
-  assert.equal(isSafeUploadFilename('upload-abc12345.svg'), false);
+  assert.equal(isSafeUploadFilename('upload-abc12345.html'), false);
   assert.equal(resolveConfinedUploadPath('/tmp/uploads', '../etc/passwd'), null);
   assert.equal(isValidMediaUrl('/uploads/upload-abc12345-deadbeef.png'), true);
+  assert.equal(isValidMediaUrl('/uploads/upload-abc12345-deadbeef.svg'), true);
   assert.equal(isValidMediaUrl('/uploads/../secret.png'), false);
   assert.equal(isValidMediaUrl('/assets/../secret.png'), false);
 });
@@ -1140,6 +1189,49 @@ test('server-side upload pipeline automatically resizes and compresses oversized
       }),
     });
     assert.equal(badRes.status, 400);
+
+    // Clean SVG upload succeeds without rasterization and is served with strict sandbox CSP
+    const validSvg = Buffer.from(
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 80"><circle cx="60" cy="40" r="30" fill="#B85A06"/></svg>',
+    );
+    const svgUploadRes = await fetch(`${baseUrl}/api/uploads`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${owner.token}`,
+      },
+      body: JSON.stringify({
+        dataUrl: `data:image/svg+xml;base64,${validSvg.toString('base64')}`,
+      }),
+    });
+    assert.equal(svgUploadRes.status, 201);
+    const svgUploaded = await svgUploadRes.json();
+    assert.match(svgUploaded.url, /^\/uploads\/upload-[a-z0-9-]+\.svg$/);
+    assert.equal(svgUploaded.format, 'svg');
+    assert.equal(svgUploaded.width, 120);
+    assert.equal(svgUploaded.height, 80);
+
+    const svgServed = await fetch(`${baseUrl}${svgUploaded.url}`);
+    assert.equal(svgServed.status, 200);
+    assert.match(svgServed.headers.get('content-type') ?? '', /^image\/svg\+xml/);
+    assert.equal(svgServed.headers.get('x-content-type-options'), 'nosniff');
+    assert.match(svgServed.headers.get('content-security-policy') ?? '', /sandbox/);
+
+    // Scripted SVG upload MUST be rejected (400)
+    const scriptedSvg = Buffer.from(
+      '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>',
+    );
+    const badSvgRes = await fetch(`${baseUrl}/api/uploads`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${owner.token}`,
+      },
+      body: JSON.stringify({
+        dataUrl: `data:image/svg+xml;base64,${scriptedSvg.toString('base64')}`,
+      }),
+    });
+    assert.equal(badSvgRes.status, 400);
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
     db.close();
@@ -1177,6 +1269,19 @@ test('intake applications support public submission with validation, honeypot, r
     });
     assert.equal(badSubmit.status, 400);
 
+    // 2b. Missing 152-FZ consent explicitly rejected (400)
+    const noConsentSubmit = await fetch(`${baseUrl}/api/applications`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Мария',
+        contact: '@maria_swing',
+        direction: 'Линди-хоп',
+        consentAccepted: false,
+      }),
+    });
+    assert.equal(noConsentSubmit.status, 400);
+
     // 3. Honeypot bot submission returns 201 silently without storing spam
     const botSubmit = await fetch(`${baseUrl}/api/applications`, {
       method: 'POST',
@@ -1190,7 +1295,7 @@ test('intake applications support public submission with validation, honeypot, r
     });
     assert.equal(botSubmit.status, 201);
 
-    // 4. Valid public submission with multiple directions succeeds (201) and is stored in SQLite
+    // 4. Valid public submission with multiple directions and 152-FZ consent succeeds (201)
     const okSubmit = await fetch(`${baseUrl}/api/applications`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -1200,6 +1305,7 @@ test('intake applications support public submission with validation, honeypot, r
         direction: 'Линди-хоп, Бальбоа',
         partnerMode: 'pair',
         comment: 'Хотим прийти вдвоём!',
+        consentAccepted: true,
       }),
     });
     assert.equal(okSubmit.status, 201);
@@ -1262,18 +1368,16 @@ test('intake applications support public submission with validation, honeypot, r
     assert.ok(logs.some((l: { action: string }) => l.action === 'application.delete'));
 
     // 8. Rate limiter triggers 429 after 5 attempts from same IP within window
-    // (we already sent 3 requests to /api/applications above: badSubmit, botSubmit, okSubmit)
-    for (let i = 0; i < 2; i += 1) {
-      await fetch(`${baseUrl}/api/applications`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: 'Тест', contact: '@test_user', direction: 'Шэг' }),
-      });
-    }
+    // (we already sent 4 requests to /api/applications above: badSubmit, noConsentSubmit, botSubmit, okSubmit)
+    await fetch(`${baseUrl}/api/applications`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Тест', contact: '@test_user', direction: 'Шэг', consentAccepted: true }),
+    });
     const rateLimited = await fetch(`${baseUrl}/api/applications`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: 'Лишний', contact: 'vk.com/extra', direction: 'Шэг' }),
+      body: JSON.stringify({ name: 'Лишний', contact: 'vk.com/extra', direction: 'Шэг', consentAccepted: true }),
     });
     assert.equal(rateLimited.status, 429);
   } finally {
@@ -1281,6 +1385,129 @@ test('intake applications support public submission with validation, honeypot, r
     db.close();
   }
 });
+
+test('media library lists built-in & uploaded files with usage tracking and supports manual-only authenticated deletion', async () => {
+  const tempUploadsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'chattanooga-media-lib-'));
+  const db = createClubDatabase(':memory:');
+  const app = createApiApp(db, {
+    adminPasswordEnv: '',
+    sessionSecret: crypto.randomBytes(32),
+    uploadsDir: tempUploadsDir,
+  });
+  const server = await new Promise<ReturnType<typeof app.listen>>((resolve) => {
+    const s = app.listen(0, '127.0.0.1', () => resolve(s));
+  });
+  const port = (server.address() as AddressInfo).port;
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    // 1. Unauthenticated requests MUST be rejected with 401
+    const unauthList = await fetch(`${baseUrl}/api/admin/media`);
+    assert.equal(unauthList.status, 401);
+
+    const unauthDelete = await fetch(`${baseUrl}/api/admin/media/upload-abc12345-deadbeef.png`, {
+      method: 'DELETE',
+    });
+    assert.equal(unauthDelete.status, 401);
+
+    // Setup owner
+    const ownerRes = await fetch(`${baseUrl}/api/auth/setup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'owner', displayName: 'Владелец', password: 'owner-password' }),
+    });
+    const owner = await ownerRes.json();
+
+    // 2. Initial media library contains built-in assets (non-deletable) and 0 uploads
+    const initMediaRes = await fetch(`${baseUrl}/api/admin/media`, {
+      headers: { Authorization: `Bearer ${owner.token}` },
+    });
+    assert.equal(initMediaRes.status, 200);
+    const initMedia = await initMediaRes.json();
+    assert.equal(initMedia.uploadedCount, 0);
+    assert.ok(initMedia.items.length > 0);
+    assert.ok(initMedia.items.every((i: { source: string; deletable: boolean }) => i.source === 'builtin' && i.deletable === false));
+
+    // 3. Upload an image and attach it to gallery item so usage tracking picks it up
+    const uploadRes = await fetch(`${baseUrl}/api/uploads`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${owner.token}`,
+      },
+      body: JSON.stringify({ dataUrl: TINY_PNG_DATA_URL }),
+    });
+    assert.equal(uploadRes.status, 201);
+    const uploaded = await uploadRes.json();
+    const uploadedFilename = path.basename(uploaded.url);
+
+    // Attach uploaded URL to a new gallery item
+    const galleryCreate = await fetch(`${baseUrl}/api/gallery/custom-media-photo`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${owner.token}`,
+      },
+      body: JSON.stringify({
+        src: uploaded.url,
+        alt: 'Тестовое фото медиатеки',
+        caption: 'Тестовая подпись',
+        kind: 'Фотография клуба',
+        aspect: 'wide',
+        order: 99,
+      }),
+    });
+    assert.equal(galleryCreate.status, 200);
+
+    // 4. Media library now lists the uploaded file with deletable: true and accurate usedIn
+    const afterUploadRes = await fetch(`${baseUrl}/api/admin/media`, {
+      headers: { Authorization: `Bearer ${owner.token}` },
+    });
+    assert.equal(afterUploadRes.status, 200);
+    const afterUpload = await afterUploadRes.json();
+    assert.equal(afterUpload.uploadedCount, 1);
+    assert.ok(afterUpload.totalUploadedBytes > 0);
+    const foundUploaded = afterUpload.items.find((i: { id: string }) => i.id === uploadedFilename);
+    assert.ok(foundUploaded);
+    assert.equal(foundUploaded.source, 'upload');
+    assert.equal(foundUploaded.deletable, true);
+    assert.ok(foundUploaded.usedIn.some((u: string) => u.includes('Галерея')));
+
+    // 5. Invalid / traversal filenames rejected (400), missing valid filename returns 404
+    const badNameRes = await fetch(`${baseUrl}/api/admin/media/..%2Fsecret.png`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${owner.token}` },
+    });
+    assert.equal(badNameRes.status, 400);
+
+    const missingRes = await fetch(`${baseUrl}/api/admin/media/upload-00000000-00000000.png`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${owner.token}` },
+    });
+    assert.equal(missingRes.status, 404);
+
+    // 6. Manual deletion removes file from disk, returns updated library, and logs media.delete
+    const delRes = await fetch(`${baseUrl}/api/admin/media/${uploadedFilename}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${owner.token}` },
+    });
+    assert.equal(delRes.status, 200);
+    const afterDel = await delRes.json();
+    assert.equal(afterDel.uploadedCount, 0);
+    assert.equal(fs.existsSync(path.join(tempUploadsDir, uploadedFilename)), false);
+
+    const auditRes = await fetch(`${baseUrl}/api/admin/audit-logs`, {
+      headers: { Authorization: `Bearer ${owner.token}` },
+    });
+    const { logs } = await auditRes.json();
+    assert.ok(logs.some((l: { action: string }) => l.action === 'media.delete'));
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    db.close();
+    fs.rmSync(tempUploadsDir, { recursive: true, force: true });
+  }
+});
+
 
 
 

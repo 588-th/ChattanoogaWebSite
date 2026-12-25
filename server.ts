@@ -25,6 +25,8 @@ import {
 import {
   createSafeUploadFilename,
   getUploadMimeType,
+  isSafeUploadFilename,
+  listSafeUploadedFiles,
   optimizeUploadedImage,
   parseAndValidateImageUpload,
   resolveConfinedUploadPath,
@@ -45,6 +47,7 @@ import {
   getGalleryDisplayLabel,
 } from './server/auditDiff.ts';
 import {
+  CLUB_MEDIA_PRESETS,
   generateSafeId,
   isValidApplicationStatus,
   isValidDocId,
@@ -520,6 +523,12 @@ export function createApiApp(db: ClubDatabase, options: ServerOptions = {}) {
     res.setHeader('Content-Type', mimeType);
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Content-Disposition', 'inline');
+    if (filename.endsWith('.svg')) {
+      res.setHeader(
+        'Content-Security-Policy',
+        "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+      );
+    }
     res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
     res.sendFile(filePath);
   });
@@ -1208,6 +1217,117 @@ export function createApiApp(db: ClubDatabase, options: ServerOptions = {}) {
       height: finalImage.height,
       format: finalImage.ext,
     });
+  });
+
+  // ── Admin Media Library (uploaded files + bundled club images, manual cleanup only) ─
+  function buildMediaLibraryPayload() {
+    const snapshot = db.getFullContent();
+    const usageMap = new Map<string, Set<string>>();
+    const addUsage = (rawUrl: string, where: string) => {
+      const normalized = (rawUrl ?? '').trim();
+      if (!normalized) return;
+      let set = usageMap.get(normalized);
+      if (!set) {
+        set = new Set<string>();
+        usageMap.set(normalized, set);
+      }
+      set.add(where);
+    };
+
+    addUsage(snapshot.siteConfig.heroImage, 'Главное фото');
+    addUsage(snapshot.siteConfig.logo, 'Логотип');
+    for (const dir of snapshot.directions) {
+      addUsage(dir.teacherPhoto, `Направление: ${dir.name}`);
+    }
+    for (const ev of snapshot.events) {
+      addUsage(ev.image, `Событие: ${ev.title}`);
+    }
+    for (const g of snapshot.galleryItems) {
+      addUsage(g.src, 'Галерея');
+    }
+
+    const uploadedItems = listSafeUploadedFiles(uploadsDir).map((file) => ({
+      id: file.filename,
+      url: file.url,
+      label: file.filename,
+      source: 'upload' as const,
+      format: file.format,
+      bytes: file.bytes,
+      createdAt: file.createdAt,
+      usedIn: Array.from(usageMap.get(file.url) ?? []),
+      deletable: true,
+    }));
+
+    const publicDir = path.resolve(process.cwd(), 'public');
+    const builtinItems = CLUB_MEDIA_PRESETS.map((preset) => {
+      const extMatch = /\.([a-z0-9]+)$/i.exec(preset.src);
+      let bytes = 0;
+      if (preset.src.startsWith('/assets/')) {
+        const rel = preset.src.slice(1);
+        const fullPath = path.resolve(publicDir, rel);
+        if (fullPath.startsWith(publicDir + path.sep)) {
+          try {
+            bytes = fs.statSync(fullPath).size;
+          } catch {
+            bytes = 0;
+          }
+        }
+      }
+      return {
+        id: preset.src,
+        url: preset.src,
+        label: preset.label,
+        source: 'builtin' as const,
+        format: extMatch ? extMatch[1].toLowerCase() : 'img',
+        bytes,
+        createdAt: null as string | null,
+        usedIn: Array.from(usageMap.get(preset.src) ?? []),
+        deletable: false,
+      };
+    });
+
+    return {
+      items: [...uploadedItems, ...builtinItems],
+      totalUploadedBytes: uploadedItems.reduce((sum, item) => sum + item.bytes, 0),
+      uploadedCount: uploadedItems.length,
+    };
+  }
+
+  app.get('/api/admin/media', requireAdmin, (_req, res) => {
+    res.json(buildMediaLibraryPayload());
+  });
+
+  app.delete('/api/admin/media/:filename', requireAdmin, (req, res) => {
+    const filename = String(req.params.filename ?? '');
+    if (!isSafeUploadFilename(filename)) {
+      res.status(400).json({ error: 'Некорректное имя файла.' });
+      return;
+    }
+    const targetPath = resolveConfinedUploadPath(uploadsDir, filename);
+    if (!targetPath) {
+      res.status(400).json({ error: 'Некорректный путь к файлу.' });
+      return;
+    }
+    if (!fs.existsSync(targetPath)) {
+      res.status(404).json({ error: 'Файл не найден в медиатеке.' });
+      return;
+    }
+
+    try {
+      fs.unlinkSync(targetPath);
+    } catch {
+      res.status(500).json({ error: 'Не удалось удалить файл с диска.' });
+      return;
+    }
+
+    logActorAction(
+      res,
+      'media.delete',
+      'Медиа',
+      `Удалён загруженный файл ${filename}`,
+      filename,
+    );
+    res.json({ ok: true, ...buildMediaLibraryPayload() });
   });
 
   // ── Protected CMS mutations (all logged with before/after diffs & rollback) ─

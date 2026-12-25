@@ -875,6 +875,12 @@ export function validateIntakeApplicationInput(
     return { ok: false, error: 'Передайте корректные данные заявки.' };
   }
   const body = raw as Record<string, unknown>;
+  if (body.consentAccepted === false) {
+    return {
+      ok: false,
+      error: 'Необходимо подтвердить согласие на обработку персональных данных.',
+    };
+  }
   const name = typeof body.name === 'string' ? stripControlChars(body.name) : '';
   const contact = typeof body.contact === 'string' ? stripControlChars(body.contact) : '';
   const direction = typeof body.direction === 'string' ? stripControlChars(body.direction) : '';

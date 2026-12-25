@@ -25,6 +25,7 @@ import {
 } from './admin/AdminSecondaryTabs';
 import { AnalyticsTab } from './admin/AdminAnalyticsTab';
 import { ApplicationsTab } from './admin/AdminApplicationsTab';
+import { MediaLibraryTab } from './admin/AdminMediaLibraryTab';
 import { AuditLogsTab, UsersTab } from './admin/AdminUsersAndAuditTabs';
 import { fieldClass, labelClass, type AdminFooterAction } from './admin/AdminSharedControls';
 
@@ -41,6 +42,7 @@ const ADMIN_TABS: Array<{
   { key: 'venues', label: 'Залы', sectionKey: 'venues' },
   { key: 'events', label: 'Вечеринки', sectionKey: 'events' },
   { key: 'gallery', label: 'Галерея', sectionKey: 'gallery' },
+  { key: 'media', label: 'Медиатека' },
   { key: 'faq', label: 'Вопросы', sectionKey: 'faq' },
   { key: 'applications', label: 'Заявки', sectionKey: 'signup' },
   { key: 'stats', label: 'Статистика' },
@@ -423,9 +425,9 @@ export function AdminPanel() {
             {/* Admin tabs */}
             <div
               data-testid="admin-tab-bar"
-              className="shrink-0 border-b border-[#E5DFD5] bg-white px-5 pt-3 sm:px-6"
+              className="shrink-0 border-b border-[#E5DFD5] bg-white px-5 py-3 sm:px-6"
             >
-              <div className="no-scrollbar flex items-center gap-1 overflow-x-auto pb-3">
+              <div className="flex flex-wrap items-center gap-1.5">
                 {visibleTabs.map((tab) => {
                   const active = activeAdminTab === tab.key;
                   const sectionHidden = tab.sectionKey ? hiddenSet.has(tab.sectionKey) : false;
@@ -532,6 +534,12 @@ export function AdminPanel() {
               )}
               {activeAdminTab === 'gallery' && (
                 <GalleryTab
+                  onStatus={handleStatus}
+                  onFooterActionChange={handleFooterActionChange}
+                />
+              )}
+              {activeAdminTab === 'media' && (
+                <MediaLibraryTab
                   onStatus={handleStatus}
                   onFooterActionChange={handleFooterActionChange}
                 />

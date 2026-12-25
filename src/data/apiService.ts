@@ -280,6 +280,7 @@ export function submitIntakeApplicationApi(payload: {
   direction: string;
   partnerMode: ApplicationPartnerMode;
   comment: string;
+  consentAccepted?: boolean;
   website?: string;
 }): Promise<{ ok: boolean; id?: string }> {
   return apiRequest<{ ok: boolean; id?: string }>('/api/applications', {
@@ -352,6 +353,24 @@ export interface UploadMediaResult {
   format?: string;
 }
 
+export interface MediaLibraryItem {
+  id: string;
+  url: string;
+  label: string;
+  source: 'upload' | 'builtin';
+  format: string;
+  bytes: number;
+  createdAt: string | null;
+  usedIn: string[];
+  deletable: boolean;
+}
+
+export interface MediaLibraryResponse {
+  items: MediaLibraryItem[];
+  totalUploadedBytes: number;
+  uploadedCount: number;
+}
+
 export function uploadMediaApi(
   dataUrl: string,
   token: string,
@@ -361,6 +380,23 @@ export function uploadMediaApi(
     token,
     body: { dataUrl },
   });
+}
+
+export function fetchMediaLibraryApi(token: string): Promise<MediaLibraryResponse> {
+  return apiRequest<MediaLibraryResponse>('/api/admin/media', { token });
+}
+
+export function deleteMediaFileApi(
+  filename: string,
+  token: string,
+): Promise<{ ok: boolean } & MediaLibraryResponse> {
+  return apiRequest<{ ok: boolean } & MediaLibraryResponse>(
+    `/api/admin/media/${encodeURIComponent(filename)}`,
+    {
+      method: 'DELETE',
+      token,
+    },
+  );
 }
 
 export function resetDefaultsApi(token: string): Promise<SiteContentSnapshot> {

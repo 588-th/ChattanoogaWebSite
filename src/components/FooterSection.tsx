@@ -1,7 +1,9 @@
+import { useState } from 'react';
 import { ArrowUpRight } from 'lucide-react';
 import { useSiteContent } from '../context/SiteContentContext';
 import type { SiteSectionKey } from '../data/cmsSchema';
 import { ClubLogo, isBuiltinVectorLogo } from './ClubLogo';
+import { PrivacyPolicyModal } from './PrivacyPolicyModal';
 
 const FOOTER_LINKS: ReadonlyArray<{ key: SiteSectionKey; href: string; label: string }> = [
   { key: 'intake', href: '#intake', label: 'Танцы' },
@@ -15,6 +17,7 @@ const FOOTER_LINKS: ReadonlyArray<{ key: SiteSectionKey; href: string; label: st
 
 export function FooterSection() {
   const { content } = useSiteContent();
+  const [policyOpen, setPolicyOpen] = useState(false);
   const { siteConfig, socialLinks } = content;
   const hiddenSections = new Set(siteConfig.hiddenSections ?? []);
   const visibleFooterLinks = FOOTER_LINKS.filter((link) => !hiddenSections.has(link.key));
@@ -88,7 +91,18 @@ export function FooterSection() {
         </div>
 
         <div className="mt-12 flex flex-col gap-4 border-t border-white/10 pt-6 text-xs text-[#B9AB99] sm:flex-row sm:items-center sm:justify-between">
-          <p>{siteConfig.name} · {siteConfig.city}</p>
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+            <p>
+              {siteConfig.name} · {siteConfig.city}
+            </p>
+            <button
+              type="button"
+              onClick={() => setPolicyOpen(true)}
+              className="text-left underline decoration-white/25 underline-offset-4 transition-colors hover:text-white"
+            >
+              Политика конфиденциальности
+            </button>
+          </div>
           <div className="flex flex-wrap items-center gap-5">
             {visibleFooterLinks.map((link) => (
               <a key={link.key} href={link.href} className="transition-colors hover:text-white">
@@ -98,6 +112,8 @@ export function FooterSection() {
           </div>
         </div>
       </div>
+
+      <PrivacyPolicyModal open={policyOpen} onClose={() => setPolicyOpen(false)} />
     </footer>
   );
 }

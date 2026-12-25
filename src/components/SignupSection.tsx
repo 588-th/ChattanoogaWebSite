@@ -3,6 +3,7 @@ import { ArrowRight, Check, CheckCircle2, Loader2, ShieldAlert } from 'lucide-re
 import { useSiteContent } from '../context/SiteContentContext';
 import { submitIntakeApplicationApi } from '../data/apiService';
 import type { ApplicationPartnerMode } from '../data/cmsSchema';
+import { PrivacyPolicyModal } from './PrivacyPolicyModal';
 
 const UNDECIDED_DIRECTION = 'Пока не решил(а) — помогите выбрать';
 
@@ -27,6 +28,8 @@ export function SignupSection() {
   ]);
   const [partnerMode, setPartnerMode] = useState<ApplicationPartnerMode>('solo');
   const [comment, setComment] = useState('');
+  const [consentAccepted, setConsentAccepted] = useState(false);
+  const [policyOpen, setPolicyOpen] = useState(false);
   const [website, setWebsite] = useState(''); // Anti-spam honeypot
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -73,6 +76,10 @@ export function SignupSection() {
       setError('Пожалуйста, выберите хотя бы одно направление или вариант «Пока не решил(а)».');
       return;
     }
+    if (!consentAccepted) {
+      setError('Пожалуйста, подтвердите согласие на обработку персональных данных.');
+      return;
+    }
 
     const joinedDirections = selectedDirections.join(', ');
 
@@ -84,6 +91,7 @@ export function SignupSection() {
         direction: joinedDirections,
         partnerMode,
         comment: comment.trim(),
+        consentAccepted: true,
         website,
       });
       setSubmittedName(trimmedName);
@@ -92,6 +100,7 @@ export function SignupSection() {
       setContact('');
       setComment('');
       setPartnerMode('solo');
+      setConsentAccepted(false);
     } catch (err) {
       setError(
         err instanceof Error
@@ -325,6 +334,30 @@ export function SignupSection() {
                   />
                 </div>
 
+                <div>
+                  <label className="flex cursor-pointer items-start gap-2.5 text-xs leading-relaxed text-[#52463B]">
+                    <input
+                      type="checkbox"
+                      checked={consentAccepted}
+                      onChange={(e) => setConsentAccepted(e.target.checked)}
+                      data-testid="signup-consent-checkbox"
+                      className="mt-0.5 h-4 w-4 shrink-0 rounded border-[#C8BBA7] accent-[#B85A06] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#B85A06]"
+                    />
+                    <span>
+                      Я соглашаюсь на обработку персональных данных в соответствии с{' '}
+                      <button
+                        type="button"
+                        onClick={() => setPolicyOpen(true)}
+                        data-testid="signup-privacy-link"
+                        className="font-semibold text-[#A65206] underline decoration-[#A65206]/45 underline-offset-2 transition-colors hover:text-[#231B15]"
+                      >
+                        Политикой конфиденциальности
+                      </button>{' '}
+                      (152-ФЗ).
+                    </span>
+                  </label>
+                </div>
+
                 {error && (
                   <div
                     role="alert"
@@ -364,6 +397,8 @@ export function SignupSection() {
           </div>
         </div>
       </div>
+
+      <PrivacyPolicyModal open={policyOpen} onClose={() => setPolicyOpen(false)} />
     </section>
   );
 }
