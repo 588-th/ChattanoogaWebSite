@@ -1,3 +1,4 @@
+import { lazy, Suspense } from 'react';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { SiteContentProvider, useSiteContent } from './context/SiteContentContext';
 import { Header } from './components/Header';
@@ -9,10 +10,13 @@ import { EventsCarousel } from './components/EventsCarousel';
 import { GallerySection } from './components/GallerySection';
 import { FaqSection } from './components/FaqSection';
 import { FooterSection } from './components/FooterSection';
-import { AdminPanel } from './components/AdminPanel';
+
+const AdminPanel = lazy(() =>
+  import('./components/AdminPanel').then((mod) => ({ default: mod.AdminPanel })),
+);
 
 function PageContent() {
-  const { content } = useSiteContent();
+  const { content, adminPanelOpen } = useSiteContent();
   const hidden = new Set(content.siteConfig.hiddenSections ?? []);
 
   return (
@@ -28,7 +32,11 @@ function PageContent() {
         {!hidden.has('faq') && <FaqSection />}
       </main>
       <FooterSection />
-      <AdminPanel />
+      {adminPanelOpen && (
+        <Suspense fallback={null}>
+          <AdminPanel />
+        </Suspense>
+      )}
     </div>
   );
 }

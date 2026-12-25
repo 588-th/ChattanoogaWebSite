@@ -16,7 +16,7 @@ export function VenuesSection() {
             <p className="text-sm font-medium text-[#A65206]">
               {siteConfig.city} · Уютные залы по вечерам
             </p>
-            <h2 className="mt-2 font-display text-3xl font-normal tracking-tight text-[#231B15] sm:text-4xl">
+            <h2 className="mt-2 font-display text-3xl font-bold tracking-tight text-[#231B15] sm:text-4xl">
               Где мы встречаемся
             </h2>
           </div>
@@ -42,7 +42,7 @@ export function VenuesSection() {
                     {venue.days}
                   </p>
 
-                  <h3 className="mt-2.5 font-display text-2xl font-normal leading-snug tracking-tight text-[#231B15]">
+                  <h3 className="mt-2.5 font-display text-2xl font-bold leading-snug tracking-tight text-[#231B15]">
                     {venue.address}
                   </h3>
 

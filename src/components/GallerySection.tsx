@@ -51,7 +51,7 @@ export function GallerySection() {
             <p className="text-sm font-medium text-[#A65206]">
               Из клубного альбома
             </p>
-            <h2 className="mt-1.5 font-display text-3xl font-normal tracking-tight text-[#231B15] sm:text-4xl">
+            <h2 className="mt-1.5 font-display text-3xl font-bold tracking-tight text-[#231B15] sm:text-4xl">
               Атмосфера и наши вечера
             </h2>
           </div>
@@ -89,6 +89,8 @@ export function GallerySection() {
                     src={item.src}
                     alt={item.alt || item.kind}
                     referrerPolicy="no-referrer"
+                    loading="lazy"
+                    decoding="async"
                     className={`h-full w-full transition-transform duration-200 ease-out group-hover:scale-[1.03] ${
                       isIllustration ? 'object-contain' : 'object-cover object-center'
                     }`}
@@ -125,7 +127,7 @@ export function GallerySection() {
         >
           <div
             onClick={(event) => event.stopPropagation()}
-            className="relative flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-white/15 bg-[#201813] text-[#FAF4E8]"
+            className="relative flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-white/15 bg-[#201813] text-[#FAF4E8] selection:bg-[#D97214]/70 selection:text-[#FAF4E8]"
           >
             <div className="flex items-center justify-between gap-4 border-b border-white/12 px-4 py-3 sm:px-6">
               <div className="flex min-w-0 items-center gap-2.5 text-xs text-[#D9CEBE]">

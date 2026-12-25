@@ -1,8 +1,40 @@
 @import "tailwindcss";
 
+@font-face {
+  font-family: "Lato";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("https://cdn.jsdelivr.net/npm/lato-font@3.0.0/fonts/lato-normal/lato-normal.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Lato";
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url("https://cdn.jsdelivr.net/npm/lato-font@3.0.0/fonts/lato-medium/lato-medium.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Lato";
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url("https://cdn.jsdelivr.net/npm/lato-font@3.0.0/fonts/lato-semibold/lato-semibold.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Lato";
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url("https://cdn.jsdelivr.net/npm/lato-font@3.0.0/fonts/lato-bold/lato-bold.woff2") format("woff2");
+}
+
 @theme {
-  --font-display: "Yeseva One", Georgia, "Times New Roman", serif;
-  --font-sans: "Golos Text", system-ui, -apple-system, sans-serif;
+  --font-display: "Limelight", "Lato", system-ui, -apple-system, sans-serif;
+  --font-sans: "Lato", system-ui, -apple-system, sans-serif;
   --color-brand: #D97214;
   --color-brand-bright: #F2A149;
   --color-brand-deep: #B55A07;
@@ -26,6 +58,12 @@
 
   h1, h2, h3 {
     text-wrap: balance;
+    font-synthesis: none;
+  }
+
+  ::selection {
+    background-color: rgb(217 114 20 / 0.25);
+    color: #231B15;
   }
 }
 

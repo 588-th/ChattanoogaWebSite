@@ -10,10 +10,13 @@ export function HeroSection() {
   const showScheduleCta = !hiddenSections.has('schedule');
   const showIntakeCta = !hiddenSections.has('intake');
 
+  const trimmedName = siteConfig.name.trim();
+  const isDefaultClubTitle = trimmedName === 'Chattanooga Swing Dance Club';
+
   return (
     <section
       id="top"
-      className="relative overflow-hidden border-b border-[#3A2D24] bg-[#201813] text-[#FAF4E8]"
+      className="relative overflow-hidden border-b border-[#3A2D24] bg-[#201813] text-[#FAF4E8] selection:bg-[#D97214]/70 selection:text-[#FAF4E8]"
     >
       <div
         aria-hidden="true"
@@ -28,8 +31,15 @@ export function HeroSection() {
                 {siteConfig.heroEyebrow}
               </p>
 
-              <h1 className="mt-4 font-display text-[clamp(2.3rem,4.2vw,3.65rem)] font-normal leading-[1.08] tracking-tight text-[#FAF4E8]">
-                {siteConfig.name}
+              <h1 className="mt-4 font-display text-[clamp(1.45rem,6.8vw,2.85rem)] font-normal leading-[1.12] tracking-tight text-[#FAF4E8] [text-wrap:normal] lg:text-[clamp(2.1rem,3vw,2.85rem)]">
+                {isDefaultClubTitle ? (
+                  <>
+                    <span className="block">Chattanooga</span>
+                    <span className="block whitespace-nowrap">Swing Dance Club</span>
+                  </>
+                ) : (
+                  siteConfig.name
+                )}
               </h1>
 
               <p className="mt-6 max-w-xl text-base leading-[1.7] text-[#DDD2C3] sm:text-[17px]">
@@ -67,6 +77,8 @@ export function HeroSection() {
                 src={siteConfig.heroImage}
                 alt={`Пара танцует свинг на вечеринке ${siteConfig.name} в городе ${siteConfig.city}`}
                 referrerPolicy="no-referrer"
+                fetchPriority="high"
+                decoding="async"
                 className="h-full w-full object-cover object-center"
               />
             </div>

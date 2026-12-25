@@ -860,4 +860,210 @@ test('built-in visitor analytics counts visits, deduplicates uniques, filters bo
   }
 });
 
+test('audit log rollback restores siteConfig, items, deletions, and reorders with RBAC', async () => {
+  const db = createClubDatabase(':memory:');
+  const app = createApiApp(db, { adminPasswordEnv: '', sessionSecret: crypto.randomBytes(32) });
+  const server = await new Promise<ReturnType<typeof app.listen>>((resolve) => {
+    const srv = app.listen(0, '127.0.0.1', () => resolve(srv));
+  });
+
+  try {
+    const port = (server.address() as AddressInfo).port;
+    const baseUrl = `http://127.0.0.1:${port}`;
+
+    // Setup owner and regular admin
+    const ownerRes = await fetch(`${baseUrl}/api/auth/setup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'owner', displayName: 'Владелец', password: 'owner-password' }),
+    });
+    const owner = await ownerRes.json();
+
+    await fetch(`${baseUrl}/api/admin/users`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${owner.token}` },
+      body: JSON.stringify({ username: 'editor', displayName: 'Редактор', password: 'editor-password' }),
+    });
+    const editorRes = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'editor', password: 'editor-password' }),
+    });
+    const editor = await editorRes.json();
+
+    const ownerHeaders = { 'Content-Type': 'application/json', Authorization: `Bearer ${owner.token}` };
+    const editorHeaders = { 'Content-Type': 'application/json', Authorization: `Bearer ${editor.token}` };
+
+    const initial = await (await fetch(`${baseUrl}/api/content`)).json();
+    const originalEntryPhrase = initial.siteConfig.entryPhrase;
+    const originalIntakeDescription = initial.siteConfig.intakeDescription;
+    assert.ok(originalEntryPhrase.length > 0);
+    assert.ok(originalIntakeDescription.length > 0);
+
+    // 1. Owner edits entryPhrase & intakeDescription
+    const editCfgRes = await fetch(`${baseUrl}/api/site-config`, {
+      method: 'PUT',
+      headers: ownerHeaders,
+      body: JSON.stringify({
+        ...initial.siteConfig,
+        entryPhrase: 'Весенний набор открыт',
+        intakeDescription: 'Обновлённое описание направлений клуба.',
+      }),
+    });
+    assert.equal(editCfgRes.status, 200);
+    const editedCfg = await editCfgRes.json();
+    assert.equal(editedCfg.siteConfig.entryPhrase, 'Весенний набор открыт');
+    assert.equal(editedCfg.siteConfig.intakeDescription, 'Обновлённое описание направлений клуба.');
+
+    // Fetch owner audit logs & verify rollback_payload is never leaked
+    const ownerLogsRes = await fetch(`${baseUrl}/api/admin/audit-logs`, {
+      headers: { Authorization: `Bearer ${owner.token}` },
+    });
+    const { logs: ownerLogs } = await ownerLogsRes.json();
+    assert.equal(JSON.stringify(ownerLogs).includes('rollback_payload'), false);
+    assert.equal(JSON.stringify(ownerLogs).includes('rollbackPayload'), false);
+
+    const cfgLog = ownerLogs.find((l: { action: string }) => l.action === 'site_config.update');
+    assert.ok(cfgLog);
+    assert.equal(cfgLog.canRollback, true);
+    assert.equal(cfgLog.rolledBackAt, null);
+
+    // 2. Auth logs cannot be rolled back (400)
+    const loginLog = ownerLogs.find((l: { action: string }) => l.action === 'auth.setup');
+    assert.ok(loginLog);
+    assert.equal(loginLog.canRollback, false);
+    const badAuthRollback = await fetch(`${baseUrl}/api/admin/audit-logs/${loginLog.id}/rollback`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${owner.token}` },
+    });
+    assert.equal(badAuthRollback.status, 400);
+
+    // 3. Regular admin CANNOT roll back owner's change (403)
+    const forbiddenRollback = await fetch(`${baseUrl}/api/admin/audit-logs/${cfgLog.id}/rollback`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${editor.token}` },
+    });
+    assert.equal(forbiddenRollback.status, 403);
+
+    // 4. Owner rolls back their own site_config edit -> fields revert & second rollback returns 409
+    const rollbackCfgRes = await fetch(`${baseUrl}/api/admin/audit-logs/${cfgLog.id}/rollback`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${owner.token}` },
+    });
+    assert.equal(rollbackCfgRes.status, 200);
+    const rolledBackCfg = await rollbackCfgRes.json();
+    assert.equal(rolledBackCfg.content.siteConfig.entryPhrase, originalEntryPhrase);
+    assert.equal(rolledBackCfg.content.siteConfig.intakeDescription, originalIntakeDescription);
+    assert.ok(rolledBackCfg.logs.some((l: { action: string }) => l.action === 'audit.rollback'));
+
+    const doubleRollback = await fetch(`${baseUrl}/api/admin/audit-logs/${cfgLog.id}/rollback`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${owner.token}` },
+    });
+    assert.equal(doubleRollback.status, 409);
+
+    // 5. Editor creates a new FAQ item and rolls back their own creation -> item is removed
+    const newFaq = {
+      id: 'faq-temp-rollback',
+      question: 'Тестовый вопрос для отката?',
+      answer: 'Временный ответ.',
+      isVisible: true,
+      order: 99,
+    };
+    const createFaqRes = await fetch(`${baseUrl}/api/faq/${newFaq.id}`, {
+      method: 'PUT',
+      headers: editorHeaders,
+      body: JSON.stringify(newFaq),
+    });
+    assert.equal(createFaqRes.status, 200);
+    assert.ok((await createFaqRes.json()).faqItems.some((f: { id: string }) => f.id === newFaq.id));
+
+    const editorLogs = (
+      await (
+        await fetch(`${baseUrl}/api/admin/audit-logs`, {
+          headers: { Authorization: `Bearer ${editor.token}` },
+        })
+      ).json()
+    ).logs;
+    const createFaqLog = editorLogs.find((l: { targetId: string }) => l.targetId === newFaq.id);
+    assert.ok(createFaqLog);
+    assert.equal(createFaqLog.canRollback, true);
+
+    const rollbackCreateRes = await fetch(
+      `${baseUrl}/api/admin/audit-logs/${createFaqLog.id}/rollback`,
+      { method: 'POST', headers: { Authorization: `Bearer ${editor.token}` } },
+    );
+    assert.equal(rollbackCreateRes.status, 200);
+    const afterRollbackCreate = await rollbackCreateRes.json();
+    assert.equal(
+      afterRollbackCreate.content.faqItems.some((f: { id: string }) => f.id === newFaq.id),
+      false,
+    );
+
+    // 6. Editor deletes a direction, Owner rolls back the deletion -> direction is restored
+    const dirToDelete = initial.directions[0];
+    await fetch(`${baseUrl}/api/directions/${dirToDelete.id}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${editor.token}` },
+    });
+    const afterDelete = await (await fetch(`${baseUrl}/api/content`)).json();
+    assert.equal(
+      afterDelete.directions.some((d: { id: string }) => d.id === dirToDelete.id),
+      false,
+    );
+
+    const allLogsAfterDel = (
+      await (
+        await fetch(`${baseUrl}/api/admin/audit-logs`, {
+          headers: { Authorization: `Bearer ${owner.token}` },
+        })
+      ).json()
+    ).logs;
+    const delLog = allLogsAfterDel.find((l: { action: string }) => l.action === 'direction.delete');
+    assert.ok(delLog);
+
+    const restoreDelRes = await fetch(`${baseUrl}/api/admin/audit-logs/${delLog.id}/rollback`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${owner.token}` },
+    });
+    assert.equal(restoreDelRes.status, 200);
+    const restoredContent = (await restoreDelRes.json()).content;
+    assert.ok(restoredContent.directions.some((d: { id: string }) => d.id === dirToDelete.id));
+
+    // 7. Reorder rollback restores original direction order
+    const beforeOrder = restoredContent.directions.map((d: { id: string }) => d.id);
+    const reversedOrder = [...beforeOrder].reverse();
+    await fetch(`${baseUrl}/api/reorder/directions`, {
+      method: 'POST',
+      headers: ownerHeaders,
+      body: JSON.stringify({ orderedIds: reversedOrder }),
+    });
+    const logsAfterReorder = (
+      await (
+        await fetch(`${baseUrl}/api/admin/audit-logs`, {
+          headers: { Authorization: `Bearer ${owner.token}` },
+        })
+      ).json()
+    ).logs;
+    const reorderLog = logsAfterReorder.find(
+      (l: { action: string }) => l.action === 'collection.reorder',
+    );
+    assert.ok(reorderLog);
+    const undoReorderRes = await fetch(
+      `${baseUrl}/api/admin/audit-logs/${reorderLog.id}/rollback`,
+      { method: 'POST', headers: { Authorization: `Bearer ${owner.token}` } },
+    );
+    assert.equal(undoReorderRes.status, 200);
+    const afterUndoReorder = (await undoReorderRes.json()).content;
+    assert.deepEqual(
+      afterUndoReorder.directions.map((d: { id: string }) => d.id),
+      beforeOrder,
+    );
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    db.close();
+  }
+});
+
+
 

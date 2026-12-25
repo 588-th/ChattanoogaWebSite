@@ -48,6 +48,7 @@ import {
   resetAnalyticsApi,
   resetDefaultsApi,
   restoreBackupApi,
+  rollbackAuditLogApi,
   saveClubEventApi,
   saveDirectionApi,
   saveFaqItemApi,
@@ -113,6 +114,7 @@ interface SiteContentContextValue {
   deleteAdminUser: (id: string) => Promise<PublicAdminUser[]>;
   resetAdminUserPassword: (id: string, newPassword: string) => Promise<void>;
   listAuditLogs: (options?: { limit?: number; username?: string }) => Promise<AuditLogEntry[]>;
+  rollbackAuditLog: (id: number, usernameFilter?: string) => Promise<AuditLogEntry[]>;
   fetchAnalytics: (days?: number) => Promise<AnalyticsSummary>;
   resetAnalytics: () => Promise<AnalyticsSummary>;
   refreshContent: () => Promise<void>;
@@ -194,7 +196,9 @@ export function SiteContentProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     void refreshContent();
-    void refreshAuthStatus();
+    if (isAdminRoute()) {
+      void refreshAuthStatus();
+    }
   }, [refreshContent, refreshAuthStatus]);
 
   useEffect(() => {
@@ -340,6 +344,16 @@ export function SiteContentProvider({ children }: { children: ReactNode }) {
     async (options?: { limit?: number; username?: string }): Promise<AuditLogEntry[]> => {
       const token = requireToken();
       const res = await fetchAuditLogsApi(token, options);
+      return res.logs;
+    },
+    [requireToken],
+  );
+
+  const rollbackAuditLog = useCallback(
+    async (id: number, usernameFilter?: string): Promise<AuditLogEntry[]> => {
+      const token = requireToken();
+      const res = await rollbackAuditLogApi(id, token, usernameFilter);
+      setContent(res.content);
       return res.logs;
     },
     [requireToken],
@@ -572,6 +586,7 @@ export function SiteContentProvider({ children }: { children: ReactNode }) {
       deleteAdminUser,
       resetAdminUserPassword,
       listAuditLogs,
+      rollbackAuditLog,
       fetchAnalytics,
       resetAnalytics,
       refreshContent,
@@ -619,6 +634,7 @@ export function SiteContentProvider({ children }: { children: ReactNode }) {
       deleteAdminUser,
       resetAdminUserPassword,
       listAuditLogs,
+      rollbackAuditLog,
       fetchAnalytics,
       resetAnalytics,
       refreshContent,

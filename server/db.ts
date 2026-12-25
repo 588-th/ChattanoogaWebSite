@@ -51,6 +51,19 @@ export interface PublicAdminUser {
   lastLoginAt: string | null;
 }
 
+export type AuditRollbackPayload =
+  | { kind: 'site_config'; before: SiteConfigData }
+  | { kind: 'direction'; id: string; before: DirectionRecord | null }
+  | { kind: 'schedule'; id: string; before: ScheduleSlotRecord | null }
+  | { kind: 'pricing'; id: string; before: PricingOptionRecord | null }
+  | { kind: 'venue'; id: string; before: VenueRecord | null }
+  | { kind: 'event'; id: string; before: ClubEventRecord | null }
+  | { kind: 'gallery'; id: string; before: GalleryItemRecord | null }
+  | { kind: 'faq'; id: string; before: FaqItemRecord | null }
+  | { kind: 'social_link'; id: string; before: SocialLinkRecord | null }
+  | { kind: 'reorder'; collection: ReorderCollectionKey; beforeIds: string[] }
+  | { kind: 'snapshot'; before: SiteContentSnapshot };
+
 export interface AuditLogEntry {
   id: number;
   createdAt: string;
@@ -61,7 +74,24 @@ export interface AuditLogEntry {
   section: string;
   targetId: string;
   summary: string;
+  canRollback: boolean;
+  rolledBackAt: string | null;
+  rolledBackBy: string | null;
 }
+
+export interface AuditLogMeta {
+  id: number;
+  actorUsername: string;
+  action: string;
+  section: string;
+  summary: string;
+  canRollback: boolean;
+  rolledBackAt: string | null;
+}
+
+export type AuditRollbackResult =
+  | { ok: true }
+  | { ok: false; code: 'not_found' | 'not_rollbackable' | 'already_rolled_back' };
 
 export interface AnalyticsDayPoint {
   day: string;
@@ -137,8 +167,14 @@ export interface ClubDatabase {
     section: string;
     targetId?: string;
     summary: string;
+    rollbackPayload?: AuditRollbackPayload;
   }): void;
   listAuditLogs(options?: { limit?: number; actorUsername?: string; section?: string }): AuditLogEntry[];
+  getAuditLogMeta(id: number): AuditLogMeta | null;
+  rollbackAuditLog(
+    id: number,
+    actor: { id: string; username: string; role: string },
+  ): AuditRollbackResult;
   getAnalyticsSalt(): string;
   recordPageVisit(input: {
     day: string;
@@ -161,6 +197,7 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
   if (dbPath !== ':memory:') {
     db.pragma('journal_mode = WAL');
   }
+  db.pragma('busy_timeout = 5000');
   db.pragma('foreign_keys = ON');
 
   db.exec(`
@@ -319,7 +356,10 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
       action TEXT NOT NULL,
       section TEXT NOT NULL,
       target_id TEXT NOT NULL DEFAULT '',
-      summary TEXT NOT NULL
+      summary TEXT NOT NULL,
+      rollback_payload TEXT NOT NULL DEFAULT '',
+      rolled_back_at TEXT,
+      rolled_back_by TEXT
     );
 
     CREATE INDEX IF NOT EXISTS idx_audit_logs_created_at ON audit_logs (created_at DESC, id DESC);
@@ -369,6 +409,9 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
   const addedVenueMapUrl = ensureColumn('venues', 'map_url', "TEXT NOT NULL DEFAULT ''");
   ensureColumn('events', 'is_visible', 'INTEGER NOT NULL DEFAULT 1');
   ensureColumn('faq_items', 'is_visible', 'INTEGER NOT NULL DEFAULT 1');
+  ensureColumn('audit_logs', 'rollback_payload', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn('audit_logs', 'rolled_back_at', 'TEXT');
+  ensureColumn('audit_logs', 'rolled_back_by', 'TEXT');
 
   if (addedVenueMapUrl) {
     const existingVenues = db
@@ -385,8 +428,8 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
   const upsertSiteConfigStmt = db.prepare(`
     INSERT INTO site_config (
       id, name, short_name, city, hero_eyebrow, hero_description, hero_image,
-      entry_phrase, partner_phrase, intake_description, schedule_eyebrow,
-      schedule_description, pricing_description, venues_description,
+      entry_phrase, partner_phrase, intake_description,
+      schedule_eyebrow, schedule_description, pricing_description, venues_description,
       events_description, gallery_description, faq_description,
       footer_description, footer_social_prompt, vk_url, telegram_url, logo,
       announcement_enabled, announcement_text, announcement_link_label, announcement_link_url,
@@ -560,6 +603,55 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
     ),
   };
 
+  // Pre-compiled hot-path read and write statements
+  const selectSiteConfigStmt = db.prepare(`SELECT * FROM site_config WHERE id = 'main'`);
+  const selectDirectionsStmt = db.prepare(`SELECT * FROM directions ORDER BY sort_order ASC, id ASC`);
+  const selectScheduleStmt = db.prepare(`SELECT * FROM schedule_slots ORDER BY hour ASC, day ASC`);
+  const selectPricingStmt = db.prepare(`SELECT * FROM pricing_options ORDER BY sort_order ASC, id ASC`);
+  const selectVenuesStmt = db.prepare(`SELECT * FROM venues ORDER BY sort_order ASC, id ASC`);
+  const selectEventsStmt = db.prepare(`SELECT * FROM events ORDER BY sort_order ASC, id ASC`);
+  const selectGalleryStmt = db.prepare(`SELECT * FROM gallery_items ORDER BY sort_order ASC, id ASC`);
+  const selectFaqStmt = db.prepare(`SELECT * FROM faq_items ORDER BY sort_order ASC, id ASC`);
+  const selectSocialLinksStmt = db.prepare(`SELECT * FROM social_links ORDER BY sort_order ASC, id ASC`);
+
+  const selectAdminByUsernameStmt = db.prepare(
+    `SELECT * FROM admin_users WHERE username = ? COLLATE NOCASE`,
+  );
+  const selectAdminByIdStmt = db.prepare(`SELECT * FROM admin_users WHERE id = ?`);
+  const insertAuditLogStmt = db.prepare(
+    `INSERT INTO audit_logs (
+      created_at, actor_id, actor_username, actor_role, action, section, target_id, summary, rollback_payload
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  );
+
+  const insertDailyVisitorStmt = db.prepare(
+    `INSERT OR IGNORE INTO visit_daily_visitors (day, visitor_hash) VALUES (?, ?)`,
+  );
+  const upsertDailyStatsStmt = db.prepare(
+    `INSERT INTO visit_daily_stats (day, views, unique_visitors, mobile_views, desktop_views)
+     VALUES (?, 1, ?, ?, ?)
+     ON CONFLICT(day) DO UPDATE SET
+       views = views + 1,
+       unique_visitors = unique_visitors + excluded.unique_visitors,
+       mobile_views = mobile_views + excluded.mobile_views,
+       desktop_views = desktop_views + excluded.desktop_views`,
+  );
+  const countDayReferrersStmt = db.prepare(
+    `SELECT COUNT(*) as cnt FROM visit_daily_referrers WHERE day = ?`,
+  );
+  const findDayReferrerStmt = db.prepare(
+    `SELECT 1 FROM visit_daily_referrers WHERE day = ? AND source = ?`,
+  );
+  const upsertDayReferrerStmt = db.prepare(
+    `INSERT INTO visit_daily_referrers (day, source, views)
+     VALUES (?, ?, 1)
+     ON CONFLICT(day, source) DO UPDATE SET views = views + 1`,
+  );
+  const pruneOldVisitorsStmt = db.prepare(
+    `DELETE FROM visit_daily_visitors WHERE day < date(?, '-90 days')`,
+  );
+  let lastPrunedVisitorDay = '';
+
   const saveSiteConfig = (config: SiteConfigData) => {
     upsertSiteConfigStmt.run(
       config.name,
@@ -589,6 +681,19 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
       config.announcementLinkUrl ?? '',
       JSON.stringify(normalizeHiddenSections(config.hiddenSections)),
       nowIso(),
+    );
+  };
+
+  const saveSiteConfigWithSocialSync = (config: SiteConfigData) => {
+    saveSiteConfig(config);
+    const ts = nowIso();
+    db.prepare(`UPDATE social_links SET url = ?, updated_at = ? WHERE id = 'vk'`).run(
+      config.vkUrl,
+      ts,
+    );
+    db.prepare(`UPDATE social_links SET url = ?, updated_at = ? WHERE id = 'telegram'`).run(
+      config.telegramUrl,
+      ts,
     );
   };
 
@@ -850,9 +955,7 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
 
   return {
     getFullContent(): SiteContentSnapshot {
-      const cfgRow = db
-        .prepare(`SELECT * FROM site_config WHERE id = 'main'`)
-        .get() as Record<string, string | number> | undefined;
+      const cfgRow = selectSiteConfigStmt.get() as Record<string, string | number> | undefined;
 
       const siteConfig: SiteConfigData = cfgRow
         ? {
@@ -892,10 +995,7 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
         : DEFAULT_SITE_CONFIG;
 
       const directions = (
-        db.prepare(`SELECT * FROM directions ORDER BY sort_order ASC, id ASC`).all() as Record<
-          string,
-          string | number
-        >[]
+        selectDirectionsStmt.all() as Record<string, string | number>[]
       ).map((r) => ({
         id: String(r.id),
         name: String(r.name),
@@ -911,10 +1011,7 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
       }));
 
       const scheduleSlots = (
-        db.prepare(`SELECT * FROM schedule_slots ORDER BY hour ASC, day ASC`).all() as Record<
-          string,
-          string | number
-        >[]
+        selectScheduleStmt.all() as Record<string, string | number>[]
       ).map((r) => ({
         id: String(r.id),
         day: String(r.day) as DayKey,
@@ -928,10 +1025,7 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
       }));
 
       const pricingOptions = (
-        db.prepare(`SELECT * FROM pricing_options ORDER BY sort_order ASC, id ASC`).all() as Record<
-          string,
-          string | number
-        >[]
+        selectPricingStmt.all() as Record<string, string | number>[]
       ).map((r) => ({
         id: String(r.id),
         title: String(r.title),
@@ -944,12 +1038,7 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
         order: Number(r.sort_order),
       }));
 
-      const venues = (
-        db.prepare(`SELECT * FROM venues ORDER BY sort_order ASC, id ASC`).all() as Record<
-          string,
-          string | number
-        >[]
-      ).map((r) => ({
+      const venues = (selectVenuesStmt.all() as Record<string, string | number>[]).map((r) => ({
         id: String(r.id),
         address: String(r.address),
         studio: String(r.studio),
@@ -959,12 +1048,7 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
         order: Number(r.sort_order),
       }));
 
-      const events = (
-        db.prepare(`SELECT * FROM events ORDER BY sort_order ASC, id ASC`).all() as Record<
-          string,
-          string | number
-        >[]
-      ).map((r) => ({
+      const events = (selectEventsStmt.all() as Record<string, string | number>[]).map((r) => ({
         id: String(r.id),
         scale: String(r.scale) as ClubEventRecord['scale'],
         cadence: String(r.cadence),
@@ -978,10 +1062,7 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
       }));
 
       const galleryItems = (
-        db.prepare(`SELECT * FROM gallery_items ORDER BY sort_order ASC, id ASC`).all() as Record<
-          string,
-          string | number
-        >[]
+        selectGalleryStmt.all() as Record<string, string | number>[]
       ).map((r) => ({
         id: String(r.id),
         src: String(r.src),
@@ -992,12 +1073,7 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
         order: Number(r.sort_order),
       }));
 
-      const faqItems = (
-        db.prepare(`SELECT * FROM faq_items ORDER BY sort_order ASC, id ASC`).all() as Record<
-          string,
-          string | number
-        >[]
-      ).map((r) => ({
+      const faqItems = (selectFaqStmt.all() as Record<string, string | number>[]).map((r) => ({
         id: String(r.id),
         question: String(r.question),
         answer: String(r.answer),
@@ -1006,10 +1082,7 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
       }));
 
       const socialLinks = (
-        db.prepare(`SELECT * FROM social_links ORDER BY sort_order ASC, id ASC`).all() as Record<
-          string,
-          string | number
-        >[]
+        selectSocialLinksStmt.all() as Record<string, string | number>[]
       ).map((r) => ({
         id: String(r.id),
         name: String(r.name),
@@ -1034,17 +1107,7 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
     },
 
     saveSiteConfig(config: SiteConfigData) {
-      saveSiteConfig(config);
-      // Keep default vk / telegram social_links synchronized if siteConfig URLs were edited
-      const ts = nowIso();
-      db.prepare(`UPDATE social_links SET url = ?, updated_at = ? WHERE id = 'vk'`).run(
-        config.vkUrl,
-        ts,
-      );
-      db.prepare(`UPDATE social_links SET url = ?, updated_at = ? WHERE id = 'telegram'`).run(
-        config.telegramUrl,
-        ts,
-      );
+      saveSiteConfigWithSocialSync(config);
     },
     upsertDirection,
     deleteDirection(id: string): boolean {
@@ -1105,16 +1168,12 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
     },
 
     getAdminUserByUsername(username: string): AdminUserRecord | null {
-      const row = db
-        .prepare(`SELECT * FROM admin_users WHERE username = ? COLLATE NOCASE`)
-        .get(username) as Record<string, unknown> | undefined;
+      const row = selectAdminByUsernameStmt.get(username) as Record<string, unknown> | undefined;
       return row ? mapAdminUserRow(row) : null;
     },
 
     getAdminUserById(id: string): AdminUserRecord | null {
-      const row = db
-        .prepare(`SELECT * FROM admin_users WHERE id = ?`)
-        .get(id) as Record<string, unknown> | undefined;
+      const row = selectAdminByIdStmt.get(id) as Record<string, unknown> | undefined;
       return row ? mapAdminUserRow(row) : null;
     },
 
@@ -1183,12 +1242,12 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
       section: string;
       targetId?: string;
       summary: string;
+      rollbackPayload?: AuditRollbackPayload;
     }): void {
-      db.prepare(
-        `INSERT INTO audit_logs (
-          created_at, actor_id, actor_username, actor_role, action, section, target_id, summary
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-      ).run(
+      const serializedPayload = entry.rollbackPayload
+        ? JSON.stringify(entry.rollbackPayload)
+        : '';
+      insertAuditLogStmt.run(
         nowIso(),
         entry.actorId,
         entry.actorUsername,
@@ -1197,6 +1256,7 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
         entry.section,
         entry.targetId ?? '',
         entry.summary,
+        serializedPayload,
       );
     },
 
@@ -1221,7 +1281,13 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
       const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
       params.push(limit);
       const rows = db
-        .prepare(`SELECT * FROM audit_logs ${whereClause} ORDER BY id DESC LIMIT ?`)
+        .prepare(
+          `SELECT id, created_at, actor_id, actor_username, actor_role, action, section, target_id, summary,
+                  CASE WHEN length(rollback_payload) > 0 THEN 1 ELSE 0 END AS has_rollback,
+                  rolled_back_at, rolled_back_by
+           FROM audit_logs ${whereClause}
+           ORDER BY id DESC LIMIT ?`,
+        )
         .all(...params) as Record<string, unknown>[];
 
       return rows.map((r) => ({
@@ -1234,7 +1300,213 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
         section: String(r.section),
         targetId: String(r.target_id ?? ''),
         summary: String(r.summary),
+        canRollback: Boolean(r.has_rollback) && !r.rolled_back_at,
+        rolledBackAt: r.rolled_back_at ? String(r.rolled_back_at) : null,
+        rolledBackBy: r.rolled_back_by ? String(r.rolled_back_by) : null,
       }));
+    },
+
+    getAuditLogMeta(id: number): AuditLogMeta | null {
+      const row = db
+        .prepare(
+          `SELECT id, actor_username, action, section, summary,
+                  CASE WHEN length(rollback_payload) > 0 THEN 1 ELSE 0 END AS has_rollback,
+                  rolled_back_at
+           FROM audit_logs WHERE id = ?`,
+        )
+        .get(id) as Record<string, unknown> | undefined;
+      if (!row) return null;
+      return {
+        id: Number(row.id),
+        actorUsername: String(row.actor_username),
+        action: String(row.action),
+        section: String(row.section),
+        summary: String(row.summary),
+        canRollback: Boolean(row.has_rollback),
+        rolledBackAt: row.rolled_back_at ? String(row.rolled_back_at) : null,
+      };
+    },
+
+    rollbackAuditLog(
+      id: number,
+      actor: { id: string; username: string; role: string },
+    ): AuditRollbackResult {
+      const getCollectionIds = (
+        snap: SiteContentSnapshot,
+        collection: ReorderCollectionKey,
+      ): string[] => {
+        switch (collection) {
+          case 'directions':
+            return snap.directions.map((item) => item.id);
+          case 'pricing':
+            return snap.pricingOptions.map((item) => item.id);
+          case 'venues':
+            return snap.venues.map((item) => item.id);
+          case 'events':
+            return snap.events.map((item) => item.id);
+          case 'gallery':
+            return snap.galleryItems.map((item) => item.id);
+          case 'faq':
+            return snap.faqItems.map((item) => item.id);
+          case 'social-links':
+            return snap.socialLinks.map((item) => item.id);
+        }
+      };
+
+      const runRollbackTx = db.transaction((): AuditRollbackResult => {
+        const row = db
+          .prepare(
+            `SELECT id, section, target_id, summary, rollback_payload, rolled_back_at
+             FROM audit_logs WHERE id = ?`,
+          )
+          .get(id) as
+          | {
+              id: number;
+              section: string;
+              target_id: string;
+              summary: string;
+              rollback_payload: string;
+              rolled_back_at: string | null;
+            }
+          | undefined;
+
+        if (!row) return { ok: false, code: 'not_found' };
+        if (row.rolled_back_at) return { ok: false, code: 'already_rolled_back' };
+        if (!row.rollback_payload) return { ok: false, code: 'not_rollbackable' };
+
+        let payload: AuditRollbackPayload;
+        try {
+          payload = JSON.parse(row.rollback_payload) as AuditRollbackPayload;
+        } catch {
+          return { ok: false, code: 'not_rollbackable' };
+        }
+        if (!payload || typeof payload !== 'object' || !('kind' in payload)) {
+          return { ok: false, code: 'not_rollbackable' };
+        }
+
+        const current = this.getFullContent();
+        let reversePayload: AuditRollbackPayload;
+
+        switch (payload.kind) {
+          case 'site_config':
+            reversePayload = { kind: 'site_config', before: current.siteConfig };
+            saveSiteConfigWithSocialSync(payload.before);
+            break;
+          case 'direction':
+            reversePayload = {
+              kind: 'direction',
+              id: payload.id,
+              before: current.directions.find((d) => d.id === payload.id) ?? null,
+            };
+            if (payload.before) upsertDirection(payload.before);
+            else db.prepare(`DELETE FROM directions WHERE id = ?`).run(payload.id);
+            break;
+          case 'schedule':
+            reversePayload = {
+              kind: 'schedule',
+              id: payload.id,
+              before: current.scheduleSlots.find((s) => s.id === payload.id) ?? null,
+            };
+            if (payload.before) upsertScheduleSlot(payload.before);
+            else db.prepare(`DELETE FROM schedule_slots WHERE id = ?`).run(payload.id);
+            break;
+          case 'pricing':
+            reversePayload = {
+              kind: 'pricing',
+              id: payload.id,
+              before: current.pricingOptions.find((p) => p.id === payload.id) ?? null,
+            };
+            if (payload.before) upsertPricingOption(payload.before);
+            else db.prepare(`DELETE FROM pricing_options WHERE id = ?`).run(payload.id);
+            break;
+          case 'venue':
+            reversePayload = {
+              kind: 'venue',
+              id: payload.id,
+              before: current.venues.find((v) => v.id === payload.id) ?? null,
+            };
+            if (payload.before) upsertVenue(payload.before);
+            else db.prepare(`DELETE FROM venues WHERE id = ?`).run(payload.id);
+            break;
+          case 'event':
+            reversePayload = {
+              kind: 'event',
+              id: payload.id,
+              before: current.events.find((e) => e.id === payload.id) ?? null,
+            };
+            if (payload.before) upsertClubEvent(payload.before);
+            else db.prepare(`DELETE FROM events WHERE id = ?`).run(payload.id);
+            break;
+          case 'gallery':
+            reversePayload = {
+              kind: 'gallery',
+              id: payload.id,
+              before: current.galleryItems.find((g) => g.id === payload.id) ?? null,
+            };
+            if (payload.before) upsertGalleryItem(payload.before);
+            else db.prepare(`DELETE FROM gallery_items WHERE id = ?`).run(payload.id);
+            break;
+          case 'faq':
+            reversePayload = {
+              kind: 'faq',
+              id: payload.id,
+              before: current.faqItems.find((f) => f.id === payload.id) ?? null,
+            };
+            if (payload.before) upsertFaqItem(payload.before);
+            else db.prepare(`DELETE FROM faq_items WHERE id = ?`).run(payload.id);
+            break;
+          case 'social_link':
+            reversePayload = {
+              kind: 'social_link',
+              id: payload.id,
+              before: current.socialLinks.find((sl) => sl.id === payload.id) ?? null,
+            };
+            if (payload.before) upsertSocialLink(payload.before);
+            else db.prepare(`DELETE FROM social_links WHERE id = ?`).run(payload.id);
+            break;
+          case 'reorder':
+            reversePayload = {
+              kind: 'reorder',
+              collection: payload.collection,
+              beforeIds: getCollectionIds(current, payload.collection),
+            };
+            reorderTx(payload.collection, payload.beforeIds);
+            break;
+          case 'snapshot':
+            reversePayload = { kind: 'snapshot', before: current };
+            applySnapshotTx(payload.before);
+            break;
+          default:
+            return { ok: false, code: 'not_rollbackable' };
+        }
+
+        const ts = nowIso();
+        db.prepare(`UPDATE audit_logs SET rolled_back_at = ?, rolled_back_by = ? WHERE id = ?`).run(
+          ts,
+          actor.username,
+          id,
+        );
+
+        const rollbackSummary = `Откат записи #${id}: ${row.summary}`.slice(0, 400);
+        db.prepare(
+          `INSERT INTO audit_logs (
+            created_at, actor_id, actor_username, actor_role, action, section, target_id, summary, rollback_payload
+          ) VALUES (?, ?, ?, ?, 'audit.rollback', ?, ?, ?, ?)`,
+        ).run(
+          ts,
+          actor.id,
+          actor.username,
+          actor.role,
+          row.section,
+          row.target_id,
+          rollbackSummary,
+          JSON.stringify(reversePayload),
+        );
+
+        return { ok: true };
+      });
+
+      return runRollbackTx();
     },
 
     getAnalyticsSalt(): string {
@@ -1259,42 +1531,25 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
       source: string;
     }): void {
       const recordTx = db.transaction(() => {
-        const visitorInsert = db
-          .prepare(`INSERT OR IGNORE INTO visit_daily_visitors (day, visitor_hash) VALUES (?, ?)`)
-          .run(input.day, input.visitorHash);
+        const visitorInsert = insertDailyVisitorStmt.run(input.day, input.visitorHash);
         const isNewUnique = visitorInsert.changes === 1 ? 1 : 0;
         const mobileDelta = input.isMobile ? 1 : 0;
         const desktopDelta = input.isMobile ? 0 : 1;
 
-        db.prepare(
-          `INSERT INTO visit_daily_stats (day, views, unique_visitors, mobile_views, desktop_views)
-           VALUES (?, 1, ?, ?, ?)
-           ON CONFLICT(day) DO UPDATE SET
-             views = views + 1,
-             unique_visitors = unique_visitors + excluded.unique_visitors,
-             mobile_views = mobile_views + excluded.mobile_views,
-             desktop_views = desktop_views + excluded.desktop_views`,
-        ).run(input.day, isNewUnique, mobileDelta, desktopDelta);
+        upsertDailyStatsStmt.run(input.day, isNewUnique, mobileDelta, desktopDelta);
 
-        const sourceCountRow = db
-          .prepare(`SELECT COUNT(*) as cnt FROM visit_daily_referrers WHERE day = ?`)
-          .get(input.day) as { cnt: number };
-        const existingSource = db
-          .prepare(`SELECT 1 FROM visit_daily_referrers WHERE day = ? AND source = ?`)
-          .get(input.day, input.source);
+        const sourceCountRow = countDayReferrersStmt.get(input.day) as { cnt: number };
+        const existingSource = findDayReferrerStmt.get(input.day, input.source);
         const normalizedSource =
           existingSource || sourceCountRow.cnt < 50 ? input.source : 'Другие источники';
 
-        db.prepare(
-          `INSERT INTO visit_daily_referrers (day, source, views)
-           VALUES (?, ?, 1)
-           ON CONFLICT(day, source) DO UPDATE SET views = views + 1`,
-        ).run(input.day, normalizedSource);
+        upsertDayReferrerStmt.run(input.day, normalizedSource);
 
-        // Keep daily visitor hash table compact (prune entries older than 90 days)
-        db.prepare(
-          `DELETE FROM visit_daily_visitors WHERE day < date(?, '-90 days')`,
-        ).run(input.day);
+        // Prune expired daily visitor hashes at most once per calendar day
+        if (lastPrunedVisitorDay !== input.day) {
+          pruneOldVisitorsStmt.run(input.day);
+          lastPrunedVisitorDay = input.day;
+        }
       });
       recordTx();
     },

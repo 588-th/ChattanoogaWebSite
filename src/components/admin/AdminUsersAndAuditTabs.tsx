@@ -1,5 +1,14 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Crown, KeyRound, RefreshCw, ScrollText, Search, Shield, UserPlus } from 'lucide-react';
+import {
+  Crown,
+  KeyRound,
+  RefreshCw,
+  RotateCcw,
+  ScrollText,
+  Search,
+  Shield,
+  UserPlus,
+} from 'lucide-react';
 import { useSiteContent } from '../../context/SiteContentContext';
 import type { AuditLogEntry, PublicAdminUser } from '../../data/apiService';
 import {
@@ -360,6 +369,9 @@ function getAuditBadgeStyle(action: string): string {
   ) {
     return 'bg-[#FEF3F2] text-[#B42318]';
   }
+  if (action === 'audit.rollback') {
+    return 'bg-[#EEF4FF] text-[#1D4ED8]';
+  }
   if (action.endsWith('.hide') || action === 'site_config.sections') {
     return 'bg-[#FFF4E6] text-[#B86005]';
   }
@@ -370,19 +382,22 @@ function getAuditBadgeStyle(action: string): string {
 }
 
 export function AuditLogsTab({ onStatus, onFooterActionChange }: AdminTabProps) {
-  const { isOwner, currentUser, listAuditLogs, listAdminUsers } = useSiteContent();
+  const { isOwner, currentUser, listAuditLogs, rollbackAuditLog, listAdminUsers } =
+    useSiteContent();
   const [logs, setLogs] = useState<AuditLogEntry[]>([]);
   const [usernames, setUsernames] = useState<string[]>([]);
   const [filterUsername, setFilterUsername] = useState('');
   const [filterSection, setFilterSection] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [loading, setLoading] = useState(true);
+  const [confirmRollbackId, setConfirmRollbackId] = useState<number | null>(null);
+  const [rollingBackId, setRollingBackId] = useState<number | null>(null);
 
   useEffect(() => {
     onFooterActionChange({
       label: 'Сохранить',
       disabled: true,
-      hint: 'Журнал доступен только для просмотра — записи нельзя редактировать или удалять.',
+      hint: 'Записи журнала нельзя удалять, но любую правку контента можно откатить кнопкой «Откатить».',
     });
   }, [onFooterActionChange]);
 
@@ -438,6 +453,26 @@ export function AuditLogsTab({ onStatus, onFooterActionChange }: AdminTabProps) 
       );
     });
   }, [logs, filterSection, searchQuery]);
+
+  const handleRollback = async (entry: AuditLogEntry) => {
+    setRollingBackId(entry.id);
+    try {
+      const updatedLogs = await rollbackAuditLog(
+        entry.id,
+        isOwner && filterUsername ? filterUsername : undefined,
+      );
+      setLogs(updatedLogs);
+      setConfirmRollbackId(null);
+      onStatus('success', `Изменение #${entry.id} откачено. Содержимое сайта обновлено.`);
+    } catch (err) {
+      onStatus(
+        'error',
+        err instanceof Error ? err.message : 'Не удалось откатить выбранное изменение.',
+      );
+    } finally {
+      setRollingBackId(null);
+    }
+  };
 
   return (
     <div className="space-y-5">
@@ -523,41 +558,92 @@ export function AuditLogsTab({ onStatus, onFooterActionChange }: AdminTabProps) 
         </div>
       ) : (
         <div className="overflow-x-auto rounded-xl border border-[#E5DFD5] bg-white">
-          <table className="w-full min-w-[680px] border-collapse text-left text-xs">
+          <table className="w-full min-w-[760px] border-collapse text-left text-xs">
             <thead>
               <tr className="border-b border-[#E5DFD5] bg-[#F3EFE8] text-[#5C554D]">
                 <th className="px-3.5 py-2.5 font-semibold">Время</th>
                 <th className="px-3.5 py-2.5 font-semibold">Пользователь</th>
                 <th className="px-3.5 py-2.5 font-semibold">Раздел</th>
                 <th className="px-3.5 py-2.5 font-semibold">Действие</th>
+                <th className="px-3.5 py-2.5 text-right font-semibold">Откат</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#EFECE6]" data-testid="audit-log-rows">
-              {filteredLogs.map((entry) => (
-                <tr key={entry.id} className="hover:bg-[#FAF8F4]">
-                  <td className="whitespace-nowrap px-3.5 py-2.5 font-mono text-[11px] text-[#7A7269]">
-                    {formatTimestamp(entry.createdAt)}
-                  </td>
-                  <td className="whitespace-nowrap px-3.5 py-2.5">
-                    <span className="font-mono font-semibold text-[#1A1714]">
-                      @{entry.actorUsername}
-                    </span>
-                    {entry.actorRole === 'owner' && (
-                      <span className="ml-1.5 rounded bg-[#FFF4E6] px-1.5 py-0.5 text-[10px] font-semibold text-[#B86005]">
-                        владелец
+              {filteredLogs.map((entry) => {
+                const isConfirming = confirmRollbackId === entry.id;
+                const isRollingBack = rollingBackId === entry.id;
+
+                return (
+                  <tr key={entry.id} className="hover:bg-[#FAF8F4]">
+                    <td className="whitespace-nowrap px-3.5 py-2.5 font-mono text-[11px] text-[#7A7269]">
+                      {formatTimestamp(entry.createdAt)}
+                    </td>
+                    <td className="whitespace-nowrap px-3.5 py-2.5">
+                      <span className="font-mono font-semibold text-[#1A1714]">
+                        @{entry.actorUsername}
                       </span>
-                    )}
-                  </td>
-                  <td className="whitespace-nowrap px-3.5 py-2.5">
-                    <span
-                      className={`rounded px-2 py-0.5 text-[11px] font-medium ${getAuditBadgeStyle(entry.action)}`}
-                    >
-                      {entry.section}
-                    </span>
-                  </td>
-                  <td className="px-3.5 py-2.5 text-[#1A1714]">{entry.summary}</td>
-                </tr>
-              ))}
+                      {entry.actorRole === 'owner' && (
+                        <span className="ml-1.5 rounded bg-[#FFF4E6] px-1.5 py-0.5 text-[10px] font-semibold text-[#B86005]">
+                          владелец
+                        </span>
+                      )}
+                    </td>
+                    <td className="whitespace-nowrap px-3.5 py-2.5">
+                      <span
+                        className={`rounded px-2 py-0.5 text-[11px] font-medium ${getAuditBadgeStyle(entry.action)}`}
+                      >
+                        {entry.section}
+                      </span>
+                    </td>
+                    <td className="px-3.5 py-2.5 text-[#1A1714]">{entry.summary}</td>
+                    <td className="whitespace-nowrap px-3.5 py-2.5 text-right">
+                      {entry.rolledBackAt ? (
+                        <span
+                          title={`Откатил @${entry.rolledBackBy ?? '—'} · ${formatTimestamp(entry.rolledBackAt)}`}
+                          className="inline-flex items-center rounded bg-[#F3EFE8] px-2 py-1 text-[11px] font-medium text-[#7A7269]"
+                        >
+                          Откачено
+                        </span>
+                      ) : entry.canRollback ? (
+                        isConfirming ? (
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={isRollingBack}
+                              data-testid={`confirm-rollback-${entry.id}`}
+                              onClick={() => void handleRollback(entry)}
+                              className="rounded-lg bg-[#B85A06] px-2.5 py-1 text-[11px] font-semibold text-white transition-colors hover:bg-[#9E4C05] disabled:opacity-50"
+                            >
+                              {isRollingBack ? 'Откат…' : 'Точно откатить'}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isRollingBack}
+                              onClick={() => setConfirmRollbackId(null)}
+                              className="rounded-lg border border-[#D8D0C5] bg-white px-2 py-1 text-[11px] font-medium text-[#5C554D] hover:bg-[#F3EFE8] disabled:opacity-50"
+                            >
+                              Отмена
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={rollingBackId !== null}
+                            data-testid={`rollback-btn-${entry.id}`}
+                            onClick={() => setConfirmRollbackId(entry.id)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-[#D8D0C5] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#1A1714] transition-colors hover:border-[#E37A09] hover:bg-[#FFF8F0] hover:text-[#B85A06] disabled:opacity-50"
+                          >
+                            <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                            Откатить
+                          </button>
+                        )
+                      ) : (
+                        <span className="text-[#B5ACA1]">—</span>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>

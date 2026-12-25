@@ -13,7 +13,7 @@ export function DirectionsSection() {
             <p className="text-sm font-medium text-[#A65206]">
               Три свинговых танца · {siteConfig.entryPhrase}
             </p>
-            <h2 className="mt-2 font-display text-3xl font-normal tracking-tight text-[#231B15] sm:text-4xl">
+            <h2 className="mt-2 font-display text-3xl font-bold tracking-tight text-[#231B15] sm:text-4xl">
               Что мы танцуем и кто помогает освоиться
             </h2>
           </div>
@@ -38,7 +38,7 @@ export function DirectionsSection() {
                     Ближайший старт — {direction.startDate}
                   </p>
 
-                  <h3 className="mt-3 font-display text-2xl font-normal text-[#231B15] sm:text-[1.75rem]">
+                  <h3 className="mt-3 font-display text-2xl font-bold text-[#231B15] sm:text-[1.75rem]">
                     {direction.name}
                   </h3>
 
@@ -57,6 +57,8 @@ export function DirectionsSection() {
                     src={direction.teacherPhoto}
                     alt={`${direction.teacherName} — ${direction.teacherRole}`}
                     referrerPolicy="no-referrer"
+                    loading="lazy"
+                    decoding="async"
                     className={`h-full w-full object-cover ${direction.teacherPhotoPosition || 'object-center'}`}
                   />
                 </div>

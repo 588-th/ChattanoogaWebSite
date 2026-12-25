@@ -30,7 +30,7 @@ export interface AuthStatusResponse {
 
 export interface AuthSessionResponse {
   token: string;
-  expiresAt: string;
+  expiresAt: number;
   envManaged: boolean;
   dbPathLabel?: string;
   user: AuthUserSummary;
@@ -56,6 +56,9 @@ export interface AuditLogEntry {
   section: string;
   targetId: string;
   summary: string;
+  canRollback: boolean;
+  rolledBackAt: string | null;
+  rolledBackBy: string | null;
 }
 
 export interface SiteBackupPayload {
@@ -159,8 +162,8 @@ export function changeAdminPassword(
   currentPassword: string,
   newPassword: string,
   token: string,
-): Promise<{ ok: boolean; token?: string; expiresAt?: string }> {
-  return apiRequest<{ ok: boolean; token?: string; expiresAt?: string }>(
+): Promise<{ ok: boolean; token?: string; expiresAt?: number }> {
+  return apiRequest<{ ok: boolean; token?: string; expiresAt?: number }>(
     '/api/auth/change-password',
     {
       method: 'POST',
@@ -225,6 +228,23 @@ export function fetchAuditLogsApi(
   return apiRequest<{ logs: AuditLogEntry[] }>(`/api/admin/audit-logs${qs ? `?${qs}` : ''}`, {
     token,
   });
+}
+
+export function rollbackAuditLogApi(
+  id: number,
+  token: string,
+  usernameFilter?: string,
+): Promise<{ content: SiteContentSnapshot; logs: AuditLogEntry[] }> {
+  const params = new URLSearchParams();
+  if (usernameFilter) params.set('username', usernameFilter);
+  const qs = params.toString();
+  return apiRequest<{ content: SiteContentSnapshot; logs: AuditLogEntry[] }>(
+    `/api/admin/audit-logs/${encodeURIComponent(String(id))}/rollback${qs ? `?${qs}` : ''}`,
+    {
+      method: 'POST',
+      token,
+    },
+  );
 }
 
 export function recordPageVisitApi(referrer: string): void {

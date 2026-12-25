@@ -127,7 +127,7 @@ export function signSessionToken(
 export function verifySessionToken(
   token: string,
   secret: Buffer,
-  revokedJtis: Set<string>,
+  revokedJtis: Readonly<{ has(key: string): boolean }>,
   nowMs = Date.now(),
 ): SessionPayload | null {
   if (typeof token !== 'string' || !token.includes('.')) {

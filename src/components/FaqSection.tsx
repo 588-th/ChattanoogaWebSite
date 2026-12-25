@@ -23,7 +23,7 @@ export function FaqSection() {
             <p className="text-sm font-medium text-[#A65206]">
               Для тех, кто только присматривается
             </p>
-            <h2 className="mt-2 font-display text-3xl font-normal tracking-tight text-[#231B15] sm:text-4xl">
+            <h2 className="mt-2 font-display text-3xl font-bold tracking-tight text-[#231B15] sm:text-4xl">
               Если вы идёте к нам впервые
             </h2>
             <p className="mt-4 text-sm leading-relaxed text-[#52463B] sm:text-[15px]">

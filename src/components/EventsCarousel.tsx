@@ -43,7 +43,7 @@ export function EventsCarousel() {
   return (
     <section
       id="events"
-      className="relative overflow-hidden bg-[#201813] py-16 text-[#FAF4E8] sm:py-20"
+      className="relative overflow-hidden bg-[#201813] py-16 text-[#FAF4E8] selection:bg-[#D97214]/70 selection:text-[#FAF4E8] sm:py-20"
     >
       <div
         aria-hidden="true"
@@ -56,7 +56,7 @@ export function EventsCarousel() {
             <p className="text-sm font-medium text-[#F2A149]">
               Сердце клуба · музыка и компания
             </p>
-            <h2 className="mt-2 font-display text-3xl font-normal tracking-tight text-[#FAF4E8] sm:text-4xl">
+            <h2 className="mt-2 font-display text-3xl font-bold tracking-tight text-[#FAF4E8] sm:text-4xl">
               Вечеринки и клубные встречи
             </h2>
             <p className="mt-3 text-sm leading-relaxed text-[#D9CEBE] sm:text-[15px]">
@@ -110,6 +110,8 @@ export function EventsCarousel() {
                   src={event.image}
                   alt={event.title}
                   referrerPolicy="no-referrer"
+                  loading="lazy"
+                  decoding="async"
                   className={`h-full w-full ${
                     event.imageFit === 'contain'
                       ? 'object-contain'
@@ -125,7 +127,7 @@ export function EventsCarousel() {
                   <span>{event.cadence}</span>
                 </div>
 
-                <h3 className="mt-2.5 font-display text-2xl font-normal leading-snug tracking-tight text-[#FAF4E8]">
+                <h3 className="mt-2.5 font-display text-2xl font-bold leading-snug tracking-tight text-[#FAF4E8]">
                   {event.title}
                 </h3>
 

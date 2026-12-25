@@ -134,7 +134,7 @@ export function SectionIntroEditor({
             type="text"
             value={eyebrow}
             onChange={(e) => setEyebrow(e.target.value)}
-            maxLength={140}
+            maxLength={120}
             className={fieldClass}
           />
         </div>

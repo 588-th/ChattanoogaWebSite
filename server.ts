@@ -5,7 +5,11 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express, { type NextFunction, type Request, type Response } from 'express';
-import { createClubDatabase, type ClubDatabase } from './server/db.ts';
+import {
+  createClubDatabase,
+  type AuditRollbackPayload,
+  type ClubDatabase,
+} from './server/db.ts';
 import {
   hashPassword,
   normalizeUsername,
@@ -59,6 +63,7 @@ import {
   type ReorderCollectionKey,
   type ScheduleSlotRecord,
   type SiteConfigData,
+  type SiteContentSnapshot,
   type SocialLinkRecord,
   type VenueRecord,
 } from './src/data/cmsSchema.ts';
@@ -160,7 +165,23 @@ function normalizeReferrerSource(rawReferrer: unknown, requestHost: string): str
 
 export function createApiApp(db: ClubDatabase, options: ServerOptions = {}) {
   const app = express();
+  app.disable('x-powered-by');
   app.set('trust proxy', 1);
+
+  // Baseline security headers (without X-Frame-Options so iframe preview remains allowed)
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    next();
+  });
+
+  // Never cache auth or admin API responses in intermediate proxies or browser caches
+  app.use(['/api/auth', '/api/admin'], (_req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store');
+    next();
+  });
+
   // Route-specific larger limits MUST precede the 256kb global JSON parser
   app.use('/api/uploads', express.json({ limit: '10mb' }));
   app.use('/api/admin/restore', express.json({ limit: '2mb' }));
@@ -180,10 +201,21 @@ export function createApiApp(db: ClubDatabase, options: ServerOptions = {}) {
     options.uploadsDir ?? path.resolve(process.cwd(), 'data', 'uploads'),
   );
 
-  const revokedJtis = new Set<string>();
+  // Bounded JTI revocation store (jti -> exp epoch seconds) to prevent unbounded memory growth
+  const revokedJtis = new Map<string, number>();
   const loginAttempts = new Map<string, RateLimitBucket>();
   const visitAttempts = new Map<string, RateLimitBucket>();
   const analyticsSalt = db.getAnalyticsSalt();
+
+  function revokeSessionJti(jti: string, expSec: number): void {
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (revokedJtis.size >= 500) {
+      for (const [key, exp] of revokedJtis.entries()) {
+        if (exp <= nowSec) revokedJtis.delete(key);
+      }
+    }
+    revokedJtis.set(jti, expSec);
+  }
 
   function checkRateLimit(ip: string): boolean {
     const now = Date.now();
@@ -229,6 +261,7 @@ export function createApiApp(db: ClubDatabase, options: ServerOptions = {}) {
   function resolveActorFromToken(token: string | null): {
     actor: AuthenticatedActor;
     jti: string;
+    exp: number;
   } | null {
     if (!token) return null;
     const payload = verifySessionToken(token, sessionSecret, revokedJtis);
@@ -248,6 +281,7 @@ export function createApiApp(db: ClubDatabase, options: ServerOptions = {}) {
           envManaged: true,
         },
         jti: payload.jti,
+        exp: payload.exp,
       };
     }
 
@@ -266,6 +300,7 @@ export function createApiApp(db: ClubDatabase, options: ServerOptions = {}) {
         envManaged: false,
       },
       jti: payload.jti,
+      exp: payload.exp,
     };
   }
 
@@ -278,6 +313,7 @@ export function createApiApp(db: ClubDatabase, options: ServerOptions = {}) {
     }
     res.locals.adminActor = resolved.actor;
     res.locals.sessionJti = resolved.jti;
+    res.locals.sessionExp = resolved.exp;
     next();
   }
 
@@ -309,6 +345,7 @@ export function createApiApp(db: ClubDatabase, options: ServerOptions = {}) {
     section: string,
     summary: string,
     targetId = '',
+    rollbackPayload?: AuditRollbackPayload,
   ): void {
     const actor = res.locals.adminActor as AuthenticatedActor | undefined;
     if (!actor) return;
@@ -320,12 +357,36 @@ export function createApiApp(db: ClubDatabase, options: ServerOptions = {}) {
       section,
       targetId,
       summary,
+      rollbackPayload,
     });
+  }
+
+  function getCollectionOrderedIds(
+    snapshot: SiteContentSnapshot,
+    collection: ReorderCollectionKey,
+  ): string[] {
+    switch (collection) {
+      case 'directions':
+        return snapshot.directions.map((item) => item.id);
+      case 'pricing':
+        return snapshot.pricingOptions.map((item) => item.id);
+      case 'venues':
+        return snapshot.venues.map((item) => item.id);
+      case 'events':
+        return snapshot.events.map((item) => item.id);
+      case 'gallery':
+        return snapshot.galleryItems.map((item) => item.id);
+      case 'faq':
+        return snapshot.faqItems.map((item) => item.id);
+      case 'social-links':
+        return snapshot.socialLinks.map((item) => item.id);
+    }
   }
 
   // ── Public content, lightweight visit counter & safe local uploads ────────
   app.get('/api/content', (_req, res) => {
     try {
+      res.setHeader('Cache-Control', 'no-cache');
       res.json(db.getFullContent());
     } catch {
       res.status(500).json({ error: 'Не удалось загрузить данные сайта из базы данных.' });
@@ -416,6 +477,12 @@ export function createApiApp(db: ClubDatabase, options: ServerOptions = {}) {
   });
 
   app.post('/api/auth/setup', (req, res) => {
+    const clientIp = req.ip || 'unknown';
+    if (!checkRateLimit(clientIp)) {
+      res.status(429).json({ error: 'Слишком много попыток. Попробуйте позже.' });
+      return;
+    }
+
     if (envPassword.length > 0) {
       res.status(409).json({
         error: 'Аккаунт владельца уже задан через переменную окружения ADMIN_PASSWORD.',
@@ -607,13 +674,19 @@ export function createApiApp(db: ClubDatabase, options: ServerOptions = {}) {
 
   app.post('/api/auth/logout', requireAdmin, (_req, res) => {
     const jti = res.locals.sessionJti as string | undefined;
-    if (jti) revokedJtis.add(jti);
+    const exp = typeof res.locals.sessionExp === 'number' ? res.locals.sessionExp : Math.floor(Date.now() / 1000) + 86400;
+    if (jti) revokeSessionJti(jti, exp);
     const actor = res.locals.adminActor as AuthenticatedActor;
     logActorAction(res, 'auth.logout', 'Доступ', `Выход из редактора (${actor.username})`);
     res.json({ ok: true });
   });
 
   app.post('/api/auth/change-password', requireAdmin, (req, res) => {
+    const clientIp = req.ip || 'unknown';
+    if (!checkRateLimit(clientIp)) {
+      res.status(429).json({ error: 'Слишком много попыток смены пароля. Попробуйте позже.' });
+      return;
+    }
     const actor = res.locals.adminActor as AuthenticatedActor;
     if (actor.envManaged) {
       res.status(409).json({
@@ -813,6 +886,80 @@ export function createApiApp(db: ClubDatabase, options: ServerOptions = {}) {
     res.json({ logs });
   });
 
+  app.post('/api/admin/audit-logs/:id/rollback', requireAdmin, (req, res) => {
+    const actor = res.locals.adminActor as AuthenticatedActor;
+    const rawId = String(req.params.id ?? '').trim();
+    if (!/^\d+$/.test(rawId)) {
+      res.status(400).json({ error: 'Некорректный идентификатор записи журнала.' });
+      return;
+    }
+    const id = Number(rawId);
+    if (!Number.isSafeInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Некорректный идентификатор записи журнала.' });
+      return;
+    }
+
+    const meta = db.getAuditLogMeta(id);
+    if (!meta) {
+      res.status(404).json({ error: 'Запись журнала не найдена.' });
+      return;
+    }
+
+    if (
+      actor.role !== 'owner' &&
+      (meta.actorUsername.toLowerCase() !== actor.username.toLowerCase() ||
+        meta.action === 'backup.restore')
+    ) {
+      logActorAction(
+        res,
+        'security.forbidden',
+        'Доступ',
+        `Попытка откатить чужую или защищённую запись журнала (#${id})`,
+        String(id),
+      );
+      res.status(403).json({
+        error: 'Обычный администратор может откатывать только собственные правки.',
+      });
+      return;
+    }
+
+    if (meta.rolledBackAt) {
+      res.status(409).json({ error: 'Это изменение уже было откачено.' });
+      return;
+    }
+    if (!meta.canRollback) {
+      res.status(400).json({ error: 'Для этой записи журнала откат недоступен.' });
+      return;
+    }
+
+    const result = db.rollbackAuditLog(id, {
+      id: actor.id,
+      username: actor.username,
+      role: actor.role,
+    });
+    if (!result.ok) {
+      if (result.code === 'not_found') {
+        res.status(404).json({ error: 'Запись журнала не найдена.' });
+        return;
+      }
+      if (result.code === 'already_rolled_back') {
+        res.status(409).json({ error: 'Это изменение уже было откачено.' });
+        return;
+      }
+      res.status(400).json({ error: 'Для этой записи журнала откат недоступен.' });
+      return;
+    }
+
+    const requestedFilter =
+      typeof req.query.username === 'string' ? normalizeUsername(req.query.username) : '';
+    const actorFilter = actor.role === 'owner' ? requestedFilter || undefined : actor.username;
+    const logs = db.listAuditLogs({
+      limit: 250,
+      actorUsername: actorFilter,
+    });
+    res.json({ content: db.getFullContent(), logs });
+  });
+
   // ── Site visit analytics (admins can view; only owner can reset) ──────────
   app.get('/api/admin/analytics', requireAdmin, (req, res) => {
     const rawDays = Number(req.query.days ?? 30);
@@ -857,12 +1004,15 @@ export function createApiApp(db: ClubDatabase, options: ServerOptions = {}) {
       res.status(400).json({ error: check.error });
       return;
     }
+    const beforeSnapshot = db.getFullContent();
     db.restoreContentSnapshot(check.snapshot);
     logActorAction(
       res,
       'backup.restore',
       'База данных',
       'Восстановлено содержимое сайта из резервной копии (JSON)',
+      'backup',
+      { kind: 'snapshot', before: beforeSnapshot },
     );
     res.json(db.getFullContent());
   });
@@ -901,7 +1051,7 @@ export function createApiApp(db: ClubDatabase, options: ServerOptions = {}) {
     res.status(201).json({ url, filename });
   });
 
-  // ── Protected CMS mutations (all logged with before/after diffs) ──────────
+  // ── Protected CMS mutations (all logged with before/after diffs & rollback) ─
   app.put('/api/site-config', requireAdmin, (req, res) => {
     const config = req.body as SiteConfigData;
     const check = validateSiteConfig(config);
@@ -913,300 +1063,192 @@ export function createApiApp(db: ClubDatabase, options: ServerOptions = {}) {
     db.saveSiteConfig(config);
     const updated = db.getFullContent();
     const diff = describeSiteConfigChanges(before, updated.siteConfig);
-    logActorAction(res, diff.action, 'Основное', diff.summary, 'main');
+    logActorAction(res, diff.action, 'Основное', diff.summary, 'main', {
+      kind: 'site_config',
+      before,
+    });
     res.json(updated);
   });
 
-  app.put('/api/directions/:id', requireAdmin, (req, res) => {
-    const id = String(req.params.id ?? '');
-    if (!isValidDocId(id)) {
-      res.status(400).json({ error: 'Некорректный идентификатор направления.' });
-      return;
-    }
-    const item = { ...(req.body as DirectionRecord), id };
-    const check = validateDirection(item);
-    if (!check.ok) {
-      res.status(400).json({ error: check.error });
-      return;
-    }
-    const before = db.getFullContent().directions.find((d) => d.id === id);
-    db.upsertDirection(item);
-    const diff = describeDirectionSave(before, item);
-    logActorAction(res, diff.action, 'Направления', diff.summary, id);
-    res.json(db.getFullContent());
-  });
-
-  app.delete('/api/directions/:id', requireAdmin, (req, res) => {
-    const id = String(req.params.id ?? '');
-    if (!isValidDocId(id)) {
-      res.status(400).json({ error: 'Некорректный идентификатор направления.' });
-      return;
-    }
-    const existing = db.getFullContent().directions.find((d) => d.id === id);
-    const deleted = db.deleteDirection(id);
-    if (deleted) {
+  // Shared helper for CRUD collection endpoints to avoid duplicated validation/audit boilerplate
+  function registerCollectionCrud<T extends { id: string }>(spec: {
+    route: string;
+    section: string;
+    invalidIdError: string;
+    deleteAction: string;
+    validate: (item: unknown) => { ok: true } | { ok: false; error: string };
+    findExisting: (snapshot: SiteContentSnapshot, id: string) => T | undefined;
+    upsert: (item: T) => void;
+    remove: (id: string) => boolean;
+    describeSave: (before: T | undefined, after: T) => { action: string; summary: string };
+    describeDelete: (existing: T | undefined, id: string) => string;
+    makeRollback: (id: string, before: T | null) => AuditRollbackPayload;
+  }): void {
+    app.put(`${spec.route}/:id`, requireAdmin, (req, res) => {
+      const id = String(req.params.id ?? '');
+      if (!isValidDocId(id)) {
+        res.status(400).json({ error: spec.invalidIdError });
+        return;
+      }
+      const item = { ...(req.body as T), id };
+      const check = spec.validate(item);
+      if (!check.ok) {
+        res.status(400).json({ error: check.error });
+        return;
+      }
+      const before = spec.findExisting(db.getFullContent(), id);
+      spec.upsert(item);
+      const diff = spec.describeSave(before, item);
       logActorAction(
         res,
-        'direction.delete',
-        'Направления',
-        `Удалено направление «${existing?.name ?? id}»`,
+        diff.action,
+        spec.section,
+        diff.summary,
         id,
+        spec.makeRollback(id, before ?? null),
       );
-    }
-    res.json(db.getFullContent());
+      res.json(db.getFullContent());
+    });
+
+    app.delete(`${spec.route}/:id`, requireAdmin, (req, res) => {
+      const id = String(req.params.id ?? '');
+      if (!isValidDocId(id)) {
+        res.status(400).json({ error: spec.invalidIdError });
+        return;
+      }
+      const existing = spec.findExisting(db.getFullContent(), id);
+      const deleted = spec.remove(id);
+      if (deleted) {
+        logActorAction(
+          res,
+          spec.deleteAction,
+          spec.section,
+          spec.describeDelete(existing, id),
+          id,
+          existing ? spec.makeRollback(id, existing) : undefined,
+        );
+      }
+      res.json(db.getFullContent());
+    });
+  }
+
+  registerCollectionCrud<DirectionRecord>({
+    route: '/api/directions',
+    section: 'Направления',
+    invalidIdError: 'Некорректный идентификатор направления.',
+    deleteAction: 'direction.delete',
+    validate: validateDirection,
+    findExisting: (snap, id) => snap.directions.find((d) => d.id === id),
+    upsert: (item) => db.upsertDirection(item),
+    remove: (id) => db.deleteDirection(id),
+    describeSave: describeDirectionSave,
+    describeDelete: (existing, id) => `Удалено направление «${existing?.name ?? id}»`,
+    makeRollback: (id, before) => ({ kind: 'direction', id, before }),
   });
 
-  app.put('/api/schedule/:id', requireAdmin, (req, res) => {
-    const id = String(req.params.id ?? '');
-    if (!isValidDocId(id)) {
-      res.status(400).json({ error: 'Некорректный идентификатор занятия.' });
-      return;
-    }
-    const item = { ...(req.body as ScheduleSlotRecord), id };
-    const check = validateScheduleSlot(item);
-    if (!check.ok) {
-      res.status(400).json({ error: check.error });
-      return;
-    }
-    const before = db.getFullContent().scheduleSlots.find((s) => s.id === id);
-    db.upsertScheduleSlot(item);
-    const diff = describeScheduleSave(before, item);
-    logActorAction(res, diff.action, 'Расписание', diff.summary, id);
-    res.json(db.getFullContent());
-  });
-
-  app.delete('/api/schedule/:id', requireAdmin, (req, res) => {
-    const id = String(req.params.id ?? '');
-    if (!isValidDocId(id)) {
-      res.status(400).json({ error: 'Некорректный идентификатор занятия.' });
-      return;
-    }
-    const existing = db.getFullContent().scheduleSlots.find((s) => s.id === id);
-    const deleted = db.deleteScheduleSlot(id);
-    if (deleted) {
+  registerCollectionCrud<ScheduleSlotRecord>({
+    route: '/api/schedule',
+    section: 'Расписание',
+    invalidIdError: 'Некорректный идентификатор занятия.',
+    deleteAction: 'schedule.delete',
+    validate: validateScheduleSlot,
+    findExisting: (snap, id) => snap.scheduleSlots.find((s) => s.id === id),
+    upsert: (item) => db.upsertScheduleSlot(item),
+    remove: (id) => db.deleteScheduleSlot(id),
+    describeSave: describeScheduleSave,
+    describeDelete: (existing, id) => {
       const label = existing
         ? `«${existing.title}» (${formatDayLabel(existing.day)} ${existing.hour})`
         : `(${id})`;
-      logActorAction(res, 'schedule.delete', 'Расписание', `Удалён слот расписания ${label}`, id);
-    }
-    res.json(db.getFullContent());
+      return `Удалён слот расписания ${label}`;
+    },
+    makeRollback: (id, before) => ({ kind: 'schedule', id, before }),
   });
 
-  app.put('/api/pricing/:id', requireAdmin, (req, res) => {
-    const id = String(req.params.id ?? '');
-    if (!isValidDocId(id)) {
-      res.status(400).json({ error: 'Некорректный идентификатор тарифа.' });
-      return;
-    }
-    const item = { ...(req.body as PricingOptionRecord), id };
-    const check = validatePricingOption(item);
-    if (!check.ok) {
-      res.status(400).json({ error: check.error });
-      return;
-    }
-    const before = db.getFullContent().pricingOptions.find((p) => p.id === id);
-    db.upsertPricingOption(item);
-    const diff = describePricingSave(before, item);
-    logActorAction(res, diff.action, 'Цены', diff.summary, id);
-    res.json(db.getFullContent());
+  registerCollectionCrud<PricingOptionRecord>({
+    route: '/api/pricing',
+    section: 'Цены',
+    invalidIdError: 'Некорректный идентификатор тарифа.',
+    deleteAction: 'pricing.delete',
+    validate: validatePricingOption,
+    findExisting: (snap, id) => snap.pricingOptions.find((p) => p.id === id),
+    upsert: (item) => db.upsertPricingOption(item),
+    remove: (id) => db.deletePricingOption(id),
+    describeSave: describePricingSave,
+    describeDelete: (existing, id) => `Удалён тариф «${existing?.title ?? id}»`,
+    makeRollback: (id, before) => ({ kind: 'pricing', id, before }),
   });
 
-  app.delete('/api/pricing/:id', requireAdmin, (req, res) => {
-    const id = String(req.params.id ?? '');
-    if (!isValidDocId(id)) {
-      res.status(400).json({ error: 'Некорректный идентификатор тарифа.' });
-      return;
-    }
-    const existing = db.getFullContent().pricingOptions.find((p) => p.id === id);
-    const deleted = db.deletePricingOption(id);
-    if (deleted) {
-      logActorAction(res, 'pricing.delete', 'Цены', `Удалён тариф «${existing?.title ?? id}»`, id);
-    }
-    res.json(db.getFullContent());
+  registerCollectionCrud<VenueRecord>({
+    route: '/api/venues',
+    section: 'Залы',
+    invalidIdError: 'Некорректный идентификатор зала.',
+    deleteAction: 'venue.delete',
+    validate: validateVenue,
+    findExisting: (snap, id) => snap.venues.find((v) => v.id === id),
+    upsert: (item) => db.upsertVenue(item),
+    remove: (id) => db.deleteVenue(id),
+    describeSave: describeVenueSave,
+    describeDelete: (existing, id) => `Удалён зал «${existing?.address ?? id}»`,
+    makeRollback: (id, before) => ({ kind: 'venue', id, before }),
   });
 
-  app.put('/api/venues/:id', requireAdmin, (req, res) => {
-    const id = String(req.params.id ?? '');
-    if (!isValidDocId(id)) {
-      res.status(400).json({ error: 'Некорректный идентификатор зала.' });
-      return;
-    }
-    const item = { ...(req.body as VenueRecord), id };
-    const check = validateVenue(item);
-    if (!check.ok) {
-      res.status(400).json({ error: check.error });
-      return;
-    }
-    const before = db.getFullContent().venues.find((v) => v.id === id);
-    db.upsertVenue(item);
-    const diff = describeVenueSave(before, item);
-    logActorAction(res, diff.action, 'Залы', diff.summary, id);
-    res.json(db.getFullContent());
+  registerCollectionCrud<ClubEventRecord>({
+    route: '/api/events',
+    section: 'Вечеринки',
+    invalidIdError: 'Некорректный идентификатор события.',
+    deleteAction: 'event.delete',
+    validate: validateClubEvent,
+    findExisting: (snap, id) => snap.events.find((e) => e.id === id),
+    upsert: (item) => db.upsertClubEvent(item),
+    remove: (id) => db.deleteClubEvent(id),
+    describeSave: describeEventSave,
+    describeDelete: (existing, id) => `Удалено событие «${existing?.title ?? id}»`,
+    makeRollback: (id, before) => ({ kind: 'event', id, before }),
   });
 
-  app.delete('/api/venues/:id', requireAdmin, (req, res) => {
-    const id = String(req.params.id ?? '');
-    if (!isValidDocId(id)) {
-      res.status(400).json({ error: 'Некорректный идентификатор зала.' });
-      return;
-    }
-    const existing = db.getFullContent().venues.find((v) => v.id === id);
-    const deleted = db.deleteVenue(id);
-    if (deleted) {
-      logActorAction(res, 'venue.delete', 'Залы', `Удалён зал «${existing?.address ?? id}»`, id);
-    }
-    res.json(db.getFullContent());
+  registerCollectionCrud<GalleryItemRecord>({
+    route: '/api/gallery',
+    section: 'Галерея',
+    invalidIdError: 'Некорректный идентификатор элемента галереи.',
+    deleteAction: 'gallery.delete',
+    validate: validateGalleryItem,
+    findExisting: (snap, id) => snap.galleryItems.find((g) => g.id === id),
+    upsert: (item) => db.upsertGalleryItem(item),
+    remove: (id) => db.deleteGalleryItem(id),
+    describeSave: describeGallerySave,
+    describeDelete: (existing, id) =>
+      `Удалено фото «${existing ? getGalleryDisplayLabel(existing) : id}»`,
+    makeRollback: (id, before) => ({ kind: 'gallery', id, before }),
   });
 
-  app.put('/api/events/:id', requireAdmin, (req, res) => {
-    const id = String(req.params.id ?? '');
-    if (!isValidDocId(id)) {
-      res.status(400).json({ error: 'Некорректный идентификатор события.' });
-      return;
-    }
-    const item = { ...(req.body as ClubEventRecord), id };
-    const check = validateClubEvent(item);
-    if (!check.ok) {
-      res.status(400).json({ error: check.error });
-      return;
-    }
-    const before = db.getFullContent().events.find((e) => e.id === id);
-    db.upsertClubEvent(item);
-    const diff = describeEventSave(before, item);
-    logActorAction(res, diff.action, 'Вечеринки', diff.summary, id);
-    res.json(db.getFullContent());
+  registerCollectionCrud<FaqItemRecord>({
+    route: '/api/faq',
+    section: 'Вопросы',
+    invalidIdError: 'Некорректный идентификатор вопроса.',
+    deleteAction: 'faq.delete',
+    validate: validateFaqItem,
+    findExisting: (snap, id) => snap.faqItems.find((f) => f.id === id),
+    upsert: (item) => db.upsertFaqItem(item),
+    remove: (id) => db.deleteFaqItem(id),
+    describeSave: describeFaqSave,
+    describeDelete: (existing, id) =>
+      `Удалён вопрос «${existing ? existing.question.slice(0, 60) : id}»`,
+    makeRollback: (id, before) => ({ kind: 'faq', id, before }),
   });
 
-  app.delete('/api/events/:id', requireAdmin, (req, res) => {
-    const id = String(req.params.id ?? '');
-    if (!isValidDocId(id)) {
-      res.status(400).json({ error: 'Некорректный идентификатор события.' });
-      return;
-    }
-    const existing = db.getFullContent().events.find((e) => e.id === id);
-    const deleted = db.deleteClubEvent(id);
-    if (deleted) {
-      logActorAction(
-        res,
-        'event.delete',
-        'Вечеринки',
-        `Удалено событие «${existing?.title ?? id}»`,
-        id,
-      );
-    }
-    res.json(db.getFullContent());
-  });
-
-  app.put('/api/gallery/:id', requireAdmin, (req, res) => {
-    const id = String(req.params.id ?? '');
-    if (!isValidDocId(id)) {
-      res.status(400).json({ error: 'Некорректный идентификатор элемента галереи.' });
-      return;
-    }
-    const item = { ...(req.body as GalleryItemRecord), id };
-    const check = validateGalleryItem(item);
-    if (!check.ok) {
-      res.status(400).json({ error: check.error });
-      return;
-    }
-    const before = db.getFullContent().galleryItems.find((g) => g.id === id);
-    db.upsertGalleryItem(item);
-    const diff = describeGallerySave(before, item);
-    logActorAction(res, diff.action, 'Галерея', diff.summary, id);
-    res.json(db.getFullContent());
-  });
-
-  app.delete('/api/gallery/:id', requireAdmin, (req, res) => {
-    const id = String(req.params.id ?? '');
-    if (!isValidDocId(id)) {
-      res.status(400).json({ error: 'Некорректный идентификатор элемента галереи.' });
-      return;
-    }
-    const existing = db.getFullContent().galleryItems.find((g) => g.id === id);
-    const deleted = db.deleteGalleryItem(id);
-    if (deleted) {
-      const label = existing ? getGalleryDisplayLabel(existing) : id;
-      logActorAction(res, 'gallery.delete', 'Галерея', `Удалено фото «${label}»`, id);
-    }
-    res.json(db.getFullContent());
-  });
-
-  app.put('/api/faq/:id', requireAdmin, (req, res) => {
-    const id = String(req.params.id ?? '');
-    if (!isValidDocId(id)) {
-      res.status(400).json({ error: 'Некорректный идентификатор вопроса.' });
-      return;
-    }
-    const item = { ...(req.body as FaqItemRecord), id };
-    const check = validateFaqItem(item);
-    if (!check.ok) {
-      res.status(400).json({ error: check.error });
-      return;
-    }
-    const before = db.getFullContent().faqItems.find((f) => f.id === id);
-    db.upsertFaqItem(item);
-    const diff = describeFaqSave(before, item);
-    logActorAction(res, diff.action, 'Вопросы', diff.summary, id);
-    res.json(db.getFullContent());
-  });
-
-  app.delete('/api/faq/:id', requireAdmin, (req, res) => {
-    const id = String(req.params.id ?? '');
-    if (!isValidDocId(id)) {
-      res.status(400).json({ error: 'Некорректный идентификатор вопроса.' });
-      return;
-    }
-    const existing = db.getFullContent().faqItems.find((f) => f.id === id);
-    const deleted = db.deleteFaqItem(id);
-    if (deleted) {
-      logActorAction(
-        res,
-        'faq.delete',
-        'Вопросы',
-        `Удалён вопрос «${existing ? existing.question.slice(0, 60) : id}»`,
-        id,
-      );
-    }
-    res.json(db.getFullContent());
-  });
-
-  app.put('/api/social-links/:id', requireAdmin, (req, res) => {
-    const id = String(req.params.id ?? '');
-    if (!isValidDocId(id)) {
-      res.status(400).json({ error: 'Некорректный идентификатор соцсети.' });
-      return;
-    }
-    const item = { ...(req.body as SocialLinkRecord), id };
-    const check = validateSocialLink(item);
-    if (!check.ok) {
-      res.status(400).json({ error: check.error });
-      return;
-    }
-    const before = db.getFullContent().socialLinks.find((s) => s.id === id);
-    db.upsertSocialLink(item);
-    const diff = describeSocialLinkSave(before, item);
-    logActorAction(res, diff.action, 'Соцсети', diff.summary, id);
-    res.json(db.getFullContent());
-  });
-
-  app.delete('/api/social-links/:id', requireAdmin, (req, res) => {
-    const id = String(req.params.id ?? '');
-    if (!isValidDocId(id)) {
-      res.status(400).json({ error: 'Некорректный идентификатор соцсети.' });
-      return;
-    }
-    const existing = db.getFullContent().socialLinks.find((s) => s.id === id);
-    const deleted = db.deleteSocialLink(id);
-    if (deleted) {
-      logActorAction(
-        res,
-        'social_link.delete',
-        'Соцсети',
-        `Удалена соцсеть «${existing?.name ?? id}»`,
-        id,
-      );
-    }
-    res.json(db.getFullContent());
+  registerCollectionCrud<SocialLinkRecord>({
+    route: '/api/social-links',
+    section: 'Соцсети',
+    invalidIdError: 'Некорректный идентификатор соцсети.',
+    deleteAction: 'social_link.delete',
+    validate: validateSocialLink,
+    findExisting: (snap, id) => snap.socialLinks.find((s) => s.id === id),
+    upsert: (item) => db.upsertSocialLink(item),
+    remove: (id) => db.deleteSocialLink(id),
+    describeSave: describeSocialLinkSave,
+    describeDelete: (existing, id) => `Удалена соцсеть «${existing?.name ?? id}»`,
+    makeRollback: (id, before) => ({ kind: 'social_link', id, before }),
   });
 
   app.post('/api/reorder/:collection', requireAdmin, (req, res) => {
@@ -1226,6 +1268,7 @@ export function createApiApp(db: ClubDatabase, options: ServerOptions = {}) {
       return;
     }
     const beforeSnapshot = db.getFullContent();
+    const beforeIds = getCollectionOrderedIds(beforeSnapshot, collection);
     db.reorderCollection(collection, orderedIds);
     logActorAction(
       res,
@@ -1233,17 +1276,21 @@ export function createApiApp(db: ClubDatabase, options: ServerOptions = {}) {
       COLLECTION_LABELS[collection],
       describeReorderSummary(collection, beforeSnapshot, orderedIds),
       collection,
+      { kind: 'reorder', collection, beforeIds },
     );
     res.json(db.getFullContent());
   });
 
   app.post('/api/reset-defaults', requireAdmin, (_req, res) => {
+    const beforeSnapshot = db.getFullContent();
     db.resetToDefaults();
     logActorAction(
       res,
       'content.reset_defaults',
       'База данных',
       'Восстановлены исходные тексты и данные клуба',
+      'defaults',
+      { kind: 'snapshot', before: beforeSnapshot },
     );
     res.json(db.getFullContent());
   });
@@ -1340,8 +1387,20 @@ export class ErrorOverlay extends HTMLElement {}
     });
     app.use(vite.middlewares);
   } else if (fs.existsSync(distDir)) {
-    app.use(express.static(distDir));
+    app.use(
+      express.static(distDir, {
+        index: false,
+        setHeaders(res, filePath) {
+          if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          } else {
+            res.setHeader('Cache-Control', 'public, max-age=3600');
+          }
+        },
+      }),
+    );
     app.get(/^\/(?!api\/|uploads\/).*/, (_req, res) => {
+      res.setHeader('Cache-Control', 'no-cache');
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }
@@ -1351,6 +1410,23 @@ export class ErrorOverlay extends HTMLElement {}
     console.log(`Chattanooga Swing Dance Club server running at http://localhost:${port}`);
     console.log(`SQLite database: ${dbPathLabel}`);
   });
+
+  let shuttingDown = false;
+  const shutdown = () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    httpServer.close(() => {
+      try {
+        db.close();
+      } catch {
+        // Ignore close errors during shutdown
+      }
+      process.exit(0);
+    });
+    setTimeout(() => process.exit(0), 5000).unref();
+  };
+  process.once('SIGTERM', shutdown);
+  process.once('SIGINT', shutdown);
 }
 
 const isMainModule =

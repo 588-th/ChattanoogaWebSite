@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { ArrowUpRight, Menu, SlidersHorizontal, X } from 'lucide-react';
 import { useSiteContent } from '../context/SiteContentContext';
 import type { SiteSectionKey } from '../data/cmsSchema';
+import { SocialIcon } from './SocialIcon';
 
 const NAV_LINKS: ReadonlyArray<{ key: SiteSectionKey; href: string; label: string }> = [
   { key: 'intake', href: '#intake', label: 'Танцы' },
@@ -26,7 +27,7 @@ export function Header() {
   const isExternalAnnouncementLink = announcementLinkUrl.startsWith('https://');
 
   return (
-    <header className="sticky top-0 z-40 border-b border-white/10 bg-[#201813]/95 text-[#FAF4E8] backdrop-blur-sm">
+    <header className="sticky top-0 z-40 border-b border-white/10 bg-[#201813]/95 text-[#FAF4E8] backdrop-blur-sm selection:bg-[#D97214]/70 selection:text-[#FAF4E8]">
       {showAnnouncement && (
         <div
           data-testid="announcement-banner"
@@ -90,9 +91,10 @@ export function Header() {
               target="_blank"
               rel="noopener noreferrer"
               aria-label={social.name}
-              className="inline-flex min-h-9 shrink-0 items-center justify-center whitespace-nowrap rounded-lg border border-white/20 bg-white/5 px-2.5 py-1.5 text-xs font-semibold text-[#FAF4E8] transition-colors duration-150 hover:border-[#F2A149] hover:bg-[#F2A149]/15 hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#F2A149] sm:px-3.5 sm:text-sm"
+              title={social.name}
+              className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-white/20 bg-white/5 text-[#FAF4E8] transition-colors duration-150 hover:border-[#F2A149] hover:bg-[#F2A149]/15 hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#F2A149] sm:h-10 sm:w-10"
             >
-              {social.shortLabel}
+              <SocialIcon social={social} className="h-[18px] w-[18px]" />
             </a>
           ))}
 
