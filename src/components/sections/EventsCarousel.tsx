@@ -183,7 +183,7 @@ export function EventsCarousel() {
   return (
     <section
       id="events"
-      className="surface-jazz-grain overflow-hidden bg-[#201813] py-16 text-[#FAF4E8] selection:bg-[#D97214]/70 selection:text-[#FAF4E8] sm:py-20"
+      className="surface-jazz-grain overflow-hidden bg-[#201813] py-12 text-[#FAF4E8] selection:bg-[#D97214]/70 selection:text-[#FAF4E8] sm:py-20"
     >
       <div
         aria-hidden="true"
@@ -192,7 +192,7 @@ export function EventsCarousel() {
 
       <div className="relative mx-auto max-w-6xl px-4 sm:px-6 lg:px-8">
         <Reveal>
-          <div className="flex flex-col gap-6 sm:flex-row sm:items-end sm:justify-between">
+          <div className="flex flex-col gap-5 sm:flex-row sm:items-end sm:justify-between sm:gap-6">
             <div className="max-w-xl">
               <p className="text-sm font-medium tracking-[0.015em] text-[#F2A149]">
                 Сердце клуба · музыка и компания
@@ -212,7 +212,7 @@ export function EventsCarousel() {
                 onClick={() => handleScroll('prev')}
                 disabled={!canPrev}
                 aria-label="Предыдущие события"
-                className="inline-flex h-11 w-11 items-center justify-center rounded-xl border border-white/25 bg-white/5 text-[#FAF4E8] transition-all duration-150 hover:border-[#F2A149] hover:bg-[#B85A06] hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#F2A149] disabled:cursor-not-allowed disabled:border-white/10 disabled:bg-transparent disabled:opacity-35"
+                className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-white/25 bg-white/5 text-[#FAF4E8] transition-all duration-150 hover:border-[#F2A149] hover:bg-[#B85A06] hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#F2A149] disabled:cursor-not-allowed disabled:border-white/10 disabled:bg-transparent disabled:opacity-35 sm:h-11 sm:w-11"
               >
                 <ChevronLeft className="h-5 w-5" aria-hidden="true" />
               </button>
@@ -221,7 +221,7 @@ export function EventsCarousel() {
                 onClick={() => handleScroll('next')}
                 disabled={!canNext}
                 aria-label="Следующие события"
-                className="inline-flex h-11 w-11 items-center justify-center rounded-xl border border-white/25 bg-white/5 text-[#FAF4E8] transition-all duration-150 hover:border-[#F2A149] hover:bg-[#B85A06] hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#F2A149] disabled:cursor-not-allowed disabled:border-white/10 disabled:bg-transparent disabled:opacity-35"
+                className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-white/25 bg-white/5 text-[#FAF4E8] transition-all duration-150 hover:border-[#F2A149] hover:bg-[#B85A06] hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#F2A149] disabled:cursor-not-allowed disabled:border-white/10 disabled:bg-transparent disabled:opacity-35 sm:h-11 sm:w-11"
               >
                 <ChevronRight className="h-5 w-5" aria-hidden="true" />
               </button>
@@ -236,18 +236,18 @@ export function EventsCarousel() {
             data-testid="events-carousel-track"
             tabIndex={0}
             aria-label="Список вечеринок и встреч клуба"
-            className="no-scrollbar mt-9 flex gap-6 overflow-x-auto pb-3 pt-1 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#F2A149]"
+            className="no-scrollbar mt-7 flex gap-4 overflow-x-auto pb-2 pt-1 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#F2A149] sm:mt-9 sm:gap-6 sm:pb-3"
           >
             {visibleEvents.map((event) => (
               <article
                 key={event.id}
                 data-event-card
                 data-testid={`event-card-${event.id}`}
-                className="group flex w-[296px] shrink-0 flex-col overflow-hidden rounded-2xl border border-white/12 bg-[#2B211B] transition-all duration-200 ease-out hover:-translate-y-1 hover:border-[#F2A149]/40 hover:shadow-[0_18px_36px_rgba(0,0,0,0.38)] sm:w-[calc((100%-24px)/2)] lg:w-[calc((100%-48px)/3)]"
+                className="group flex w-[252px] shrink-0 flex-col overflow-hidden rounded-2xl border border-white/12 bg-[#2B211B] transition-all duration-200 ease-out hover:-translate-y-1 hover:border-[#F2A149]/40 hover:shadow-[0_18px_36px_rgba(0,0,0,0.38)] sm:w-[calc((100%-24px)/2)] lg:w-[calc((100%-48px)/3)]"
               >
                 <div
-                  className={`h-48 w-full overflow-hidden border-b border-white/10 ${
-                    event.imageFit === 'contain' ? 'bg-[#F5EFE4] p-2.5' : 'bg-[#362921]'
+                  className={`h-36 w-full overflow-hidden border-b border-white/10 sm:h-48 ${
+                    event.imageFit === 'contain' ? 'bg-[#F5EFE4] p-2' : 'bg-[#362921]'
                   }`}
                 >
                   <img
@@ -264,18 +264,18 @@ export function EventsCarousel() {
                   />
                 </div>
 
-                <div className="flex flex-1 flex-col p-5 sm:p-6">
-                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[#C2B6A6]">
+                <div className="flex flex-1 flex-col p-4 sm:p-6">
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-[#C2B6A6] sm:text-xs">
                     <span className="font-semibold text-[#F2A149]">{event.scale}</span>
                     <span aria-hidden="true">·</span>
                     <span>{event.cadence}</span>
                   </div>
 
-                  <h3 className="mt-2.5 font-display text-2xl font-bold leading-snug tracking-tight text-[#FAF4E8]">
+                  <h3 className="mt-1.5 font-display text-lg font-bold leading-snug tracking-tight text-[#FAF4E8] sm:mt-2.5 sm:text-2xl">
                     {event.title}
                   </h3>
 
-                  <p className="mt-2.5 text-sm leading-relaxed text-[#D9CEBE]">
+                  <p className="mt-1.5 text-xs leading-relaxed text-[#D9CEBE] sm:mt-2.5 sm:text-sm">
                     {event.description}
                   </p>
                 </div>

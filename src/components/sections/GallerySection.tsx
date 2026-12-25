@@ -78,7 +78,7 @@ export function GallerySection() {
   const activeItem = activeIndex !== null ? galleryItems[activeIndex] ?? null : null;
 
   return (
-    <section id="gallery" className="border-b border-[#DFD3C1] bg-[#F5EFE4] py-16 sm:py-20">
+    <section id="gallery" className="border-b border-[#DFD3C1] bg-[#F5EFE4] py-12 sm:py-20">
       <div className="mx-auto max-w-6xl px-4 sm:px-6 lg:px-8">
         <Reveal>
           <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
@@ -97,12 +97,13 @@ export function GallerySection() {
 
           <div
             data-testid="gallery-grid"
-            className="mt-9 grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4 lg:gap-5"
+            className="mt-7 grid grid-cols-2 gap-3 sm:mt-9 sm:grid-cols-3 sm:gap-4 lg:grid-cols-4 lg:gap-5"
           >
             {galleryItems.map((item, index) => {
               const isIllustration = item.aspect === 'square';
               const spanClass =
                 index === 0 ? 'col-span-2 sm:col-span-2 lg:col-span-2' : 'col-span-1';
+              const mobileVisibilityClass = index >= 3 ? 'hidden sm:flex' : 'flex';
               const captionText = item.caption.trim();
               const ariaLabel = captionText || item.alt.trim() || item.kind;
 
@@ -112,12 +113,12 @@ export function GallerySection() {
                   type="button"
                   onClick={() => setActiveIndex(index)}
                   aria-label={`Открыть в полном размере: ${ariaLabel}`}
-                  className={`group flex flex-col overflow-hidden rounded-2xl border border-[#DFD3C1] bg-[#FBF7F0] p-2.5 text-left shadow-[0_2px_10px_rgba(35,27,21,0.04)] transition-all duration-200 ease-out hover:-translate-y-0.5 hover:border-[#B85A06] hover:shadow-[0_14px_30px_rgba(35,27,21,0.1)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D97214] ${spanClass}`}
+                  className={`group flex-col overflow-hidden rounded-2xl border border-[#DFD3C1] bg-[#FBF7F0] p-2 text-left shadow-[0_2px_10px_rgba(35,27,21,0.04)] transition-all duration-200 ease-out hover:-translate-y-0.5 hover:border-[#B85A06] hover:shadow-[0_14px_30px_rgba(35,27,21,0.1)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D97214] sm:p-2.5 ${mobileVisibilityClass} ${spanClass}`}
                 >
                   <div
-                    className={`relative h-44 w-full shrink-0 overflow-hidden rounded-xl sm:h-48 lg:h-52 ${
-                      isIllustration ? 'bg-[#F3EBD9] p-3' : 'bg-[#EDE4D4]'
-                    }`}
+                    className={`relative w-full shrink-0 overflow-hidden rounded-xl sm:h-48 lg:h-52 ${
+                      index === 0 ? 'h-44' : 'h-36'
+                    } ${isIllustration ? 'bg-[#F3EBD9] p-3' : 'bg-[#EDE4D4]'}`}
                   >
                     <img
                       src={item.src}
