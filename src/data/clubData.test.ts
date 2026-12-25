@@ -64,13 +64,22 @@ test('VENUES contains all 3 Perm venues with exact studio names and day mappings
   assert.equal(VENUES[2].studio, '');
 });
 
-test('CLUB_INFO preserves entry/partner phrases and exact VK link', () => {
+test('CLUB_INFO preserves entry/partner phrases and exact social links', () => {
   assert.equal(CLUB_INFO.entryPhrase, 'Старт с нового набора');
   assert.equal(
     CLUB_INFO.partnerPhrase,
     'Своя пара не требуется, можно прийти как в соло, так и с парой',
   );
   assert.equal(CLUB_INFO.vkUrl, 'https://vk.ru/chattanoogadanceclub');
+  assert.equal(CLUB_INFO.telegramUrl, 'https://t.me/+b6EnRk9-3QE5YjU6');
+  assert.equal(
+    CLUB_INFO.instagramUrl,
+    'https://www.instagram.com/chattanooga_dance_club?gwpx=cml2bWl3dGQ0a2l6',
+  );
+  const byId = new Map(DIRECTIONS.map((d) => [d.id, d]));
+  assert.equal(byId.get('lindy-hop')?.startDate, '10 марта');
+  assert.equal(byId.get('balboa')?.startDate, '');
+  assert.equal(byId.get('shag')?.startDate, '');
 });
 
 test('SCHEDULE_GRID covers Mon–Sun and 18:00–23:00 with expected teachers and Saturday party', () => {

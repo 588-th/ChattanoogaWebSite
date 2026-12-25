@@ -84,7 +84,8 @@ export const CLUB_INFO = {
   entryPhrase: 'Старт с нового набора',
   partnerPhrase: 'Своя пара не требуется, можно прийти как в соло, так и с парой',
   vkUrl: 'https://vk.ru/chattanoogadanceclub',
-  telegramUrl: 'https://t.me/chattanoogadanceclub',
+  telegramUrl: 'https://t.me/+b6EnRk9-3QE5YjU6',
+  instagramUrl: 'https://www.instagram.com/chattanooga_dance_club?gwpx=cml2bWl3dGQ0a2l6',
   logo: '/assets/LogoWhite.svg',
   heroImage: '/assets/aistudio/Photo3_a0d8df2f.jpg',
 } as const;
@@ -93,7 +94,7 @@ export const DIRECTIONS: DirectionInfo[] = [
   {
     id: 'lindy-hop',
     name: 'Линди-хоп',
-    startDate: '9 декабря',
+    startDate: '10 марта',
     description:
       'Базовый парный свинговый танец. Строится на сочетании 6- и 8-счётных фигур, мягкого пружинящего шага (баунса) и свободных переходов между открытой и закрытой позицией. Танцуется в широком диапазоне темпов — от медленного до быстрого джаза — и даёт универсальную основу для остальных направлений.',
     teacher: {
@@ -107,7 +108,7 @@ export const DIRECTIONS: DirectionInfo[] = [
   {
     id: 'balboa',
     name: 'Бальбоа',
-    startDate: '7 декабря',
+    startDate: '',
     description:
       'Парный танец в близкой закрытой позиции с небольшой амплитудой шага и точной передачей импульса через корпус. Удобен для плотного танцпола на быстром в среднем темпе. Включает Pure Bal (целиком в близкой позиции) и Bal-Swing (с раскрытиями и поворотами).',
     teacher: {
@@ -121,7 +122,7 @@ export const DIRECTIONS: DirectionInfo[] = [
   {
     id: 'shag',
     name: 'Шэг',
-    startDate: '7 декабря',
+    startDate: '',
     description:
       'Быстрый и ритмичный парный танец в компактной закрытой позиции с акцентом на работу ног: двойные и одинарные шаги, кики, слайды и ритмические вариации. Лучше всего подходит под бодрый темповый джаз и диксиленд.',
     teacher: {

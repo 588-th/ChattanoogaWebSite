@@ -14,10 +14,13 @@ import {
   DEFAULT_SOCIAL_LINKS,
   DEFAULT_VENUES,
   normalizeHiddenSections,
+  type ApplicationPartnerMode,
+  type ApplicationStatus,
   type ClubEventRecord,
   type DirectionRecord,
   type FaqItemRecord,
   type GalleryItemRecord,
+  type IntakeApplicationRecord,
   type PricingOptionRecord,
   type ReorderCollectionKey,
   type ScheduleSlotRecord,
@@ -184,6 +187,21 @@ export interface ClubDatabase {
   }): void;
   getAnalyticsSummary(days?: number, todayDay?: string): AnalyticsSummary;
   resetAnalytics(): void;
+  createIntakeApplication(input: {
+    id: string;
+    name: string;
+    contact: string;
+    direction: string;
+    partnerMode: ApplicationPartnerMode;
+    comment: string;
+  }): IntakeApplicationRecord;
+  listIntakeApplications(status?: ApplicationStatus): IntakeApplicationRecord[];
+  getIntakeApplicationById(id: string): IntakeApplicationRecord | null;
+  updateIntakeApplication(
+    id: string,
+    patch: { status?: ApplicationStatus; adminNote?: string },
+  ): IntakeApplicationRecord | null;
+  deleteIntakeApplication(id: string): { deleted: boolean; name?: string };
   close(): void;
 }
 
@@ -219,6 +237,7 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
       events_description TEXT NOT NULL,
       gallery_description TEXT NOT NULL,
       faq_description TEXT NOT NULL,
+      signup_description TEXT NOT NULL DEFAULT '',
       footer_description TEXT NOT NULL,
       footer_social_prompt TEXT NOT NULL,
       vk_url TEXT NOT NULL,
@@ -390,6 +409,27 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
       views INTEGER NOT NULL DEFAULT 0,
       PRIMARY KEY (day, source)
     );
+
+    CREATE TABLE IF NOT EXISTS intake_applications (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      contact TEXT NOT NULL,
+      direction TEXT NOT NULL,
+      partner_mode TEXT NOT NULL DEFAULT 'solo',
+      comment TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'new',
+      admin_note TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_intake_applications_created_at
+      ON intake_applications (created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS schema_migrations (
+      id TEXT PRIMARY KEY,
+      applied_at TEXT NOT NULL
+    );
   `);
 
   // Idempotent schema migrations for pre-existing local SQLite databases
@@ -405,6 +445,11 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
   ensureColumn('site_config', 'announcement_link_label', "TEXT NOT NULL DEFAULT ''");
   ensureColumn('site_config', 'announcement_link_url', "TEXT NOT NULL DEFAULT ''");
   ensureColumn('site_config', 'hidden_sections', "TEXT NOT NULL DEFAULT '[]'");
+  const addedSignupDescription = ensureColumn(
+    'site_config',
+    'signup_description',
+    "TEXT NOT NULL DEFAULT ''",
+  );
   ensureColumn('directions', 'is_visible', 'INTEGER NOT NULL DEFAULT 1');
   const addedVenueMapUrl = ensureColumn('venues', 'map_url', "TEXT NOT NULL DEFAULT ''");
   ensureColumn('events', 'is_visible', 'INTEGER NOT NULL DEFAULT 1');
@@ -412,6 +457,12 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
   ensureColumn('audit_logs', 'rollback_payload', "TEXT NOT NULL DEFAULT ''");
   ensureColumn('audit_logs', 'rolled_back_at', 'TEXT');
   ensureColumn('audit_logs', 'rolled_back_by', 'TEXT');
+
+  if (addedSignupDescription) {
+    db.prepare(
+      `UPDATE site_config SET signup_description = ? WHERE id = 'main' AND signup_description = ''`,
+    ).run(DEFAULT_SITE_CONFIG.signupDescription);
+  }
 
   if (addedVenueMapUrl) {
     const existingVenues = db
@@ -435,12 +486,12 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
       id, name, short_name, city, hero_eyebrow, hero_description, hero_image,
       entry_phrase, partner_phrase, intake_description,
       schedule_eyebrow, schedule_description, pricing_description, venues_description,
-      events_description, gallery_description, faq_description,
+      events_description, gallery_description, faq_description, signup_description,
       footer_description, footer_social_prompt, vk_url, telegram_url, logo,
       announcement_enabled, announcement_text, announcement_link_label, announcement_link_url,
       hidden_sections, updated_at
     ) VALUES (
-      'main', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+      'main', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
     )
     ON CONFLICT(id) DO UPDATE SET
       name = excluded.name,
@@ -459,6 +510,7 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
       events_description = excluded.events_description,
       gallery_description = excluded.gallery_description,
       faq_description = excluded.faq_description,
+      signup_description = excluded.signup_description,
       footer_description = excluded.footer_description,
       footer_social_prompt = excluded.footer_social_prompt,
       vk_url = excluded.vk_url,
@@ -675,6 +727,7 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
       config.eventsDescription,
       config.galleryDescription,
       config.faqDescription,
+      config.signupDescription ?? DEFAULT_SITE_CONFIG.signupDescription,
       config.footerDescription,
       config.footerSocialPrompt,
       config.vkUrl,
@@ -872,11 +925,16 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
   };
 
   // Auto-seed on initial empty database
+  const SOCIALS_DATES_MIGRATION_ID = '2026-12-25-socials-and-start-dates';
   const existingConfig = db
     .prepare(`SELECT id, vk_url, telegram_url FROM site_config WHERE id = 'main'`)
     .get() as { id: string; vk_url?: string; telegram_url?: string } | undefined;
   if (!existingConfig) {
     seedDefaultsTx();
+    db.prepare(`INSERT OR IGNORE INTO schema_migrations (id, applied_at) VALUES (?, ?)`).run(
+      SOCIALS_DATES_MIGRATION_ID,
+      nowIso(),
+    );
   } else {
     // Seamless upgrade for existing SQLite databases created before social_links existed
     const socialCount = (
@@ -892,6 +950,52 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
               : sl.url;
         upsertSocialLink({ ...sl, url: syncedUrl });
       }
+    }
+
+    // One-time data migration: update Telegram invite link, add Instagram, and set direction start dates
+    const alreadyMigrated = db
+      .prepare(`SELECT 1 FROM schema_migrations WHERE id = ?`)
+      .get(SOCIALS_DATES_MIGRATION_ID);
+    if (!alreadyMigrated) {
+      const migrateSocialsAndDatesTx = db.transaction(() => {
+        const ts = nowIso();
+        // 1. Update Telegram link in site_config and social_links
+        db.prepare(`UPDATE site_config SET telegram_url = ?, updated_at = ? WHERE id = 'main'`).run(
+          DEFAULT_SITE_CONFIG.telegramUrl,
+          ts,
+        );
+        db.prepare(`UPDATE social_links SET url = ?, updated_at = ? WHERE id = 'telegram'`).run(
+          DEFAULT_SITE_CONFIG.telegramUrl,
+          ts,
+        );
+
+        // 2. Add Instagram social link if not already present
+        const existingInstagram = db
+          .prepare(`SELECT id FROM social_links WHERE id = 'instagram' OR LOWER(url) LIKE '%instagram.%' LIMIT 1`)
+          .get();
+        const instagramDefault = DEFAULT_SOCIAL_LINKS.find((s) => s.id === 'instagram');
+        if (!existingInstagram && instagramDefault) {
+          const maxOrderRow = db
+            .prepare(`SELECT COALESCE(MAX(sort_order), -1) as max_order FROM social_links`)
+            .get() as { max_order: number };
+          upsertSocialLink({
+            ...instagramDefault,
+            order: Number(maxOrderRow.max_order) + 1,
+          });
+        }
+
+        // 3. Set Lindy Hop start date to "10 марта" and clear start dates for all other directions
+        db.prepare(`UPDATE directions SET start_date = '', updated_at = ?`).run(ts);
+        db.prepare(
+          `UPDATE directions SET start_date = '10 марта', updated_at = ? WHERE id = 'lindy-hop' OR LOWER(name) LIKE '%линди%'`,
+        ).run(ts);
+
+        db.prepare(`INSERT OR IGNORE INTO schema_migrations (id, applied_at) VALUES (?, ?)`).run(
+          SOCIALS_DATES_MIGRATION_ID,
+          ts,
+        );
+      });
+      migrateSocialsAndDatesTx();
     }
   }
 
@@ -980,6 +1084,10 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
             eventsDescription: String(cfgRow.events_description),
             galleryDescription: String(cfgRow.gallery_description),
             faqDescription: String(cfgRow.faq_description),
+            signupDescription:
+              cfgRow.signup_description !== undefined
+                ? String(cfgRow.signup_description)
+                : DEFAULT_SITE_CONFIG.signupDescription,
             footerDescription: String(cfgRow.footer_description),
             footerSocialPrompt: String(cfgRow.footer_social_prompt),
             vkUrl: String(cfgRow.vk_url),
@@ -1685,6 +1793,128 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
         db.prepare(`DELETE FROM visit_daily_referrers`).run();
       });
       resetTx();
+    },
+
+    createIntakeApplication(input): IntakeApplicationRecord {
+      const ts = nowIso();
+      db.prepare(
+        `INSERT INTO intake_applications (
+          id, name, contact, direction, partner_mode, comment, status, admin_note, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, 'new', '', ?, ?)`,
+      ).run(
+        input.id,
+        input.name,
+        input.contact,
+        input.direction,
+        input.partnerMode,
+        input.comment,
+        ts,
+        ts,
+      );
+      return {
+        id: input.id,
+        name: input.name,
+        contact: input.contact,
+        direction: input.direction,
+        partnerMode: input.partnerMode,
+        comment: input.comment,
+        status: 'new',
+        adminNote: '',
+        createdAt: ts,
+        updatedAt: ts,
+      };
+    },
+
+    listIntakeApplications(status?: ApplicationStatus): IntakeApplicationRecord[] {
+      const rows = (
+        status
+          ? db
+              .prepare(
+                `SELECT * FROM intake_applications WHERE status = ? ORDER BY created_at DESC LIMIT 500`,
+              )
+              .all(status)
+          : db
+              .prepare(`SELECT * FROM intake_applications ORDER BY created_at DESC LIMIT 500`)
+              .all()
+      ) as Array<Record<string, unknown>>;
+
+      return rows.map((r) => ({
+        id: String(r.id),
+        name: String(r.name),
+        contact: String(r.contact),
+        direction: String(r.direction),
+        partnerMode: r.partner_mode === 'pair' ? 'pair' : 'solo',
+        comment: String(r.comment ?? ''),
+        status:
+          r.status === 'contacted' || r.status === 'enrolled' || r.status === 'archived'
+            ? r.status
+            : 'new',
+        adminNote: String(r.admin_note ?? ''),
+        createdAt: String(r.created_at),
+        updatedAt: String(r.updated_at),
+      }));
+    },
+
+    getIntakeApplicationById(id: string): IntakeApplicationRecord | null {
+      const r = db
+        .prepare(`SELECT * FROM intake_applications WHERE id = ?`)
+        .get(id) as Record<string, unknown> | undefined;
+      if (!r) return null;
+      return {
+        id: String(r.id),
+        name: String(r.name),
+        contact: String(r.contact),
+        direction: String(r.direction),
+        partnerMode: r.partner_mode === 'pair' ? 'pair' : 'solo',
+        comment: String(r.comment ?? ''),
+        status:
+          r.status === 'contacted' || r.status === 'enrolled' || r.status === 'archived'
+            ? r.status
+            : 'new',
+        adminNote: String(r.admin_note ?? ''),
+        createdAt: String(r.created_at),
+        updatedAt: String(r.updated_at),
+      };
+    },
+
+    updateIntakeApplication(
+      id: string,
+      patch: { status?: ApplicationStatus; adminNote?: string },
+    ): IntakeApplicationRecord | null {
+      const existing = db
+        .prepare(`SELECT * FROM intake_applications WHERE id = ?`)
+        .get(id) as Record<string, unknown> | undefined;
+      if (!existing) return null;
+      const nextStatus = patch.status ?? String(existing.status);
+      const nextNote = patch.adminNote !== undefined ? patch.adminNote : String(existing.admin_note ?? '');
+      const ts = nowIso();
+      db.prepare(
+        `UPDATE intake_applications SET status = ?, admin_note = ?, updated_at = ? WHERE id = ?`,
+      ).run(nextStatus, nextNote, ts, id);
+      return {
+        id: String(existing.id),
+        name: String(existing.name),
+        contact: String(existing.contact),
+        direction: String(existing.direction),
+        partnerMode: existing.partner_mode === 'pair' ? 'pair' : 'solo',
+        comment: String(existing.comment ?? ''),
+        status:
+          nextStatus === 'contacted' || nextStatus === 'enrolled' || nextStatus === 'archived'
+            ? nextStatus
+            : 'new',
+        adminNote: nextNote,
+        createdAt: String(existing.created_at),
+        updatedAt: ts,
+      };
+    },
+
+    deleteIntakeApplication(id: string): { deleted: boolean; name?: string } {
+      const row = db
+        .prepare(`SELECT name FROM intake_applications WHERE id = ?`)
+        .get(id) as { name: string } | undefined;
+      if (!row) return { deleted: false };
+      const res = db.prepare(`DELETE FROM intake_applications WHERE id = ?`).run(id);
+      return { deleted: res.changes > 0, name: row.name };
     },
 
     close(): void {

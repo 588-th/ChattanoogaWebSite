@@ -1084,10 +1084,20 @@ test('server-side upload pipeline automatically resizes and compresses oversized
     });
     const owner = await ownerRes.json();
 
-    // Generate a large 2400x1600 noisy JPEG (~several hundred KB)
-    const rawPixels = crypto.randomBytes(2400 * 1600 * 3);
+    // Generate a large 2600x1700 photo-like JPEG (smooth gradients + subtle grain)
+    const testW = 2600;
+    const testH = 1700;
+    const rawPixels = Buffer.alloc(testW * testH * 3);
+    for (let y = 0; y < testH; y += 1) {
+      for (let x = 0; x < testW; x += 1) {
+        const idx = (y * testW + x) * 3;
+        rawPixels[idx] = (x * 255) / testW;
+        rawPixels[idx + 1] = (y * 255) / testH;
+        rawPixels[idx + 2] = ((x + y) % 180) + 40;
+      }
+    }
     const largeJpeg = await sharp(rawPixels, {
-      raw: { width: 2400, height: 1600, channels: 3 },
+      raw: { width: testW, height: testH, channels: 3 },
     })
       .jpeg({ quality: 98 })
       .toBuffer();
@@ -1106,8 +1116,8 @@ test('server-side upload pipeline automatically resizes and compresses oversized
     const uploaded = await uploadRes.json();
     assert.match(uploaded.url, /^\/uploads\/upload-[a-z0-9-]+\.webp$/);
     assert.equal(uploaded.format, 'webp');
-    assert.equal(uploaded.width, 1600);
-    assert.ok(uploaded.height <= 1600);
+    assert.equal(uploaded.width, 2200);
+    assert.ok(uploaded.height <= 2200);
     assert.ok(uploaded.optimizedBytes < uploaded.originalBytes);
 
     const served = await fetch(`${baseUrl}${uploaded.url}`);
@@ -1136,6 +1146,142 @@ test('server-side upload pipeline automatically resizes and compresses oversized
     fs.rmSync(tempUploadsDir, { recursive: true, force: true });
   }
 });
+
+test('intake applications support public submission with validation, honeypot, rate limiting, and authenticated admin management', async () => {
+  const db = createClubDatabase(':memory:');
+  const app = createApiApp(db, { adminPasswordEnv: '', sessionSecret: crypto.randomBytes(32) });
+  const server = await new Promise<ReturnType<typeof app.listen>>((resolve) => {
+    const s = app.listen(0, '127.0.0.1', () => resolve(s));
+  });
+  const port = (server.address() as AddressInfo).port;
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    // 1. Admin list endpoint rejects unauthenticated access (401)
+    const unauthList = await fetch(`${baseUrl}/api/admin/applications`);
+    assert.equal(unauthList.status, 401);
+
+    // Setup owner
+    const ownerRes = await fetch(`${baseUrl}/api/auth/setup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'owner', displayName: 'Владелец', password: 'owner-password' }),
+    });
+    const owner = await ownerRes.json();
+
+    // 2. Invalid public submission rejected (400)
+    const badSubmit = await fetch(`${baseUrl}/api/applications`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'А', contact: '', direction: 'Линди-хоп' }),
+    });
+    assert.equal(badSubmit.status, 400);
+
+    // 3. Honeypot bot submission returns 201 silently without storing spam
+    const botSubmit = await fetch(`${baseUrl}/api/applications`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Spam Bot',
+        contact: '@spambot',
+        direction: 'Линди-хоп',
+        website: 'https://spam.example',
+      }),
+    });
+    assert.equal(botSubmit.status, 201);
+
+    // 4. Valid public submission with multiple directions succeeds (201) and is stored in SQLite
+    const okSubmit = await fetch(`${baseUrl}/api/applications`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Мария',
+        contact: '@maria_swing',
+        direction: 'Линди-хоп, Бальбоа',
+        partnerMode: 'pair',
+        comment: 'Хотим прийти вдвоём!',
+      }),
+    });
+    assert.equal(okSubmit.status, 201);
+    const created = await okSubmit.json();
+    assert.equal(created.ok, true);
+    assert.ok(created.id);
+
+    // 5. Authenticated admin sees only real submission (not honeypot spam)
+    const listRes = await fetch(`${baseUrl}/api/admin/applications`, {
+      headers: { Authorization: `Bearer ${owner.token}` },
+    });
+    assert.equal(listRes.status, 200);
+    const { applications } = await listRes.json();
+    assert.equal(applications.length, 1);
+    assert.equal(applications[0].name, 'Мария');
+    assert.equal(applications[0].contact, '@maria_swing');
+    assert.equal(applications[0].direction, 'Линди-хоп, Бальбоа');
+    assert.equal(applications[0].partnerMode, 'pair');
+    assert.equal(applications[0].status, 'new');
+
+    // 6. Admin updates status & note
+    const patchRes = await fetch(`${baseUrl}/api/admin/applications/${created.id}`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${owner.token}`,
+      },
+      body: JSON.stringify({ status: 'enrolled', adminNote: 'Написали в Telegram' }),
+    });
+    assert.equal(patchRes.status, 200);
+    const patched = await patchRes.json();
+    assert.equal(patched.application.status, 'enrolled');
+    assert.equal(patched.application.adminNote, 'Написали в Telegram');
+
+    // Invalid status rejected (400)
+    const badPatch = await fetch(`${baseUrl}/api/admin/applications/${created.id}`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${owner.token}`,
+      },
+      body: JSON.stringify({ status: 'invalid-status' }),
+    });
+    assert.equal(badPatch.status, 400);
+
+    // 7. Admin deletes application & audit log records update + delete
+    const delRes = await fetch(`${baseUrl}/api/admin/applications/${created.id}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${owner.token}` },
+    });
+    assert.equal(delRes.status, 200);
+    const afterDel = await delRes.json();
+    assert.equal(afterDel.applications.length, 0);
+
+    const logsRes = await fetch(`${baseUrl}/api/admin/audit-logs`, {
+      headers: { Authorization: `Bearer ${owner.token}` },
+    });
+    const { logs } = await logsRes.json();
+    assert.ok(logs.some((l: { action: string }) => l.action === 'application.update'));
+    assert.ok(logs.some((l: { action: string }) => l.action === 'application.delete'));
+
+    // 8. Rate limiter triggers 429 after 5 attempts from same IP within window
+    // (we already sent 3 requests to /api/applications above: badSubmit, botSubmit, okSubmit)
+    for (let i = 0; i < 2; i += 1) {
+      await fetch(`${baseUrl}/api/applications`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: 'Тест', contact: '@test_user', direction: 'Шэг' }),
+      });
+    }
+    const rateLimited = await fetch(`${baseUrl}/api/applications`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Лишний', contact: 'vk.com/extra', direction: 'Шэг' }),
+    });
+    assert.equal(rateLimited.status, 429);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    db.close();
+  }
+});
+
 
 
 

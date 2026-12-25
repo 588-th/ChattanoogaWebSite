@@ -1,8 +1,11 @@
 import type {
+  ApplicationPartnerMode,
+  ApplicationStatus,
   ClubEventRecord,
   DirectionRecord,
   FaqItemRecord,
   GalleryItemRecord,
+  IntakeApplicationRecord,
   PricingOptionRecord,
   ReorderCollectionKey,
   ScheduleSlotRecord,
@@ -269,6 +272,59 @@ export function resetAnalyticsApi(token: string): Promise<AnalyticsSummary> {
     method: 'DELETE',
     token,
   });
+}
+
+export function submitIntakeApplicationApi(payload: {
+  name: string;
+  contact: string;
+  direction: string;
+  partnerMode: ApplicationPartnerMode;
+  comment: string;
+  website?: string;
+}): Promise<{ ok: boolean; id?: string }> {
+  return apiRequest<{ ok: boolean; id?: string }>('/api/applications', {
+    method: 'POST',
+    body: payload,
+  });
+}
+
+export function fetchApplicationsApi(
+  token: string,
+  status?: ApplicationStatus,
+): Promise<{ applications: IntakeApplicationRecord[] }> {
+  const qs = status ? `?status=${encodeURIComponent(status)}` : '';
+  return apiRequest<{ applications: IntakeApplicationRecord[] }>(
+    `/api/admin/applications${qs}`,
+    { token },
+  );
+}
+
+export function updateApplicationApi(
+  id: string,
+  patch: { status?: ApplicationStatus; adminNote?: string },
+  token: string,
+): Promise<{ application: IntakeApplicationRecord; applications: IntakeApplicationRecord[] }> {
+  return apiRequest<{
+    application: IntakeApplicationRecord;
+    applications: IntakeApplicationRecord[];
+  }>(`/api/admin/applications/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    token,
+    body: patch,
+  });
+}
+
+export function deleteApplicationApi(
+  id: string,
+  token: string,
+): Promise<{ ok: boolean; applications: IntakeApplicationRecord[] }> {
+  return apiRequest<{ ok: boolean; applications: IntakeApplicationRecord[] }>(
+    `/api/admin/applications/${encodeURIComponent(id)}`,
+    {
+      method: 'DELETE',
+      token,
+    },
+  );
 }
 
 export function downloadBackupApi(token: string): Promise<SiteBackupPayload> {

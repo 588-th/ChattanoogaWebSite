@@ -34,9 +34,13 @@ export function DirectionsSection() {
             >
               <div className="p-6 sm:p-7">
                 <div>
-                  <p className="text-sm font-semibold text-[#A65206]">
-                    Ближайший старт — {direction.startDate}
-                  </p>
+                  {direction.startDate.trim() ? (
+                    <p className="text-sm font-semibold text-[#A65206]">
+                      Ближайший старт — {direction.startDate.trim()}
+                    </p>
+                  ) : (
+                    <p className="text-sm font-medium text-[#76685B]">Дата старта не назначена</p>
+                  )}
 
                   <h3 className="mt-3 font-display text-2xl font-bold text-[#231B15] sm:text-[1.75rem]">
                     {direction.name}

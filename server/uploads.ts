@@ -3,9 +3,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 export const MAX_UPLOAD_BYTES = 10 * 1024 * 1024; // 10 MB decoded image limit before compression
-export const MAX_IMAGE_DIMENSION = 1600;
+export const MAX_IMAGE_DIMENSION = 2200;
 export const MAX_INPUT_PIXELS = 40_000_000; // 40 MP guard against decompression bombs
-export const UPLOAD_WEBP_QUALITY = 82;
+export const UPLOAD_WEBP_QUALITY = 90;
 
 export type AllowedImageExt = 'jpg' | 'png' | 'webp';
 
@@ -136,8 +136,8 @@ export function parseAndValidateImageUpload(
 }
 
 /**
- * Automatically resizes oversized uploads (max 1600px), bakes EXIF orientation,
- * strips metadata (GPS/camera EXIF), and converts to compact WebP without noticeable quality loss.
+ * Automatically resizes oversized uploads (max 2200px), bakes EXIF orientation,
+ * strips metadata (GPS/camera EXIF), and converts to high-quality WebP with smart chroma subsampling.
  */
 export async function optimizeUploadedImage(
   parsed: ParsedImageUpload,
@@ -189,9 +189,10 @@ export async function optimizeUploadedImage(
         withoutEnlargement: true,
       })
       .webp({
-        quality: isSmallTransparentGraphic ? 88 : UPLOAD_WEBP_QUALITY,
-        alphaQuality: isSmallTransparentGraphic ? 95 : 85,
-        effort: 5,
+        quality: isSmallTransparentGraphic ? 94 : UPLOAD_WEBP_QUALITY,
+        alphaQuality: 95,
+        smartSubsample: true,
+        effort: 6,
       })
       .toBuffer({ resolveWithObject: true });
 

@@ -25,7 +25,14 @@ export type ReorderCollectionKey =
   | 'faq'
   | 'social-links';
 
-export type SiteSectionKey = 'intake' | 'schedule' | 'venues' | 'events' | 'gallery' | 'faq';
+export type SiteSectionKey =
+  | 'intake'
+  | 'schedule'
+  | 'venues'
+  | 'events'
+  | 'gallery'
+  | 'faq'
+  | 'signup';
 
 export const SITE_SECTIONS: ReadonlyArray<{
   key: SiteSectionKey;
@@ -62,6 +69,11 @@ export const SITE_SECTIONS: ReadonlyArray<{
     label: 'Вопросы новичков',
     description: 'Частые вопросы перед первым визитом',
   },
+  {
+    key: 'signup',
+    label: 'Заявка на набор',
+    description: 'Форма записи в ближайшие группы для новичков',
+  },
 ];
 
 export const VALID_SECTION_KEYS = new Set<SiteSectionKey>(SITE_SECTIONS.map((s) => s.key));
@@ -86,6 +98,7 @@ export interface SiteConfigData {
   eventsDescription: string;
   galleryDescription: string;
   faqDescription: string;
+  signupDescription: string;
   footerDescription: string;
   footerSocialPrompt: string;
   vkUrl: string;
@@ -96,6 +109,37 @@ export interface SiteConfigData {
   announcementLinkLabel: string;
   announcementLinkUrl: string;
   hiddenSections: SiteSectionKey[];
+}
+
+export type ApplicationPartnerMode = 'solo' | 'pair';
+export type ApplicationStatus = 'new' | 'contacted' | 'enrolled' | 'archived';
+
+export const VALID_APPLICATION_STATUSES = new Set<ApplicationStatus>([
+  'new',
+  'contacted',
+  'enrolled',
+  'archived',
+]);
+
+export interface IntakeApplicationRecord {
+  id: string;
+  name: string;
+  contact: string;
+  direction: string;
+  partnerMode: ApplicationPartnerMode;
+  comment: string;
+  status: ApplicationStatus;
+  adminNote: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface IntakeApplicationInput {
+  name: string;
+  contact: string;
+  direction: string;
+  partnerMode: ApplicationPartnerMode;
+  comment: string;
 }
 
 export interface DirectionRecord {
@@ -363,6 +407,8 @@ export const DEFAULT_SITE_CONFIG: SiteConfigData = {
     'Танцы не ограничиваются залом: проводим регулярные вечеринки, летние опен-эйры на набережной и ежегодные фестивали.',
   galleryDescription: 'Фотографии с клубных вечеринок, опен-эйров и занятий.',
   faqDescription: 'Короткие ответы на частые вопросы перед тем, как прийти в клуб впервые.',
+  signupDescription:
+    'Оставьте контакты и выберите направление — мы напишем, когда стартует ближайшая группа, подскажем по расписанию и ответим на любые вопросы.',
   footerDescription:
     'Клуб джазовых социальных танцев в Перми. Линди-хоп, Бальбоа, Шэг и вечеринки.',
   footerSocialPrompt: 'Анонсы наборов, вечеринок и другое — в наших группах:',
@@ -478,6 +524,15 @@ export const DEFAULT_SOCIAL_LINKS: SocialLinkRecord[] = [
     isPrimary: false,
     order: 1,
   },
+  {
+    id: 'instagram',
+    name: 'Instagram',
+    shortLabel: 'Instagram',
+    url: CLUB_INFO.instagramUrl,
+    showInHeader: true,
+    isPrimary: false,
+    order: 2,
+  },
 ];
 
 export const DEFAULT_SITE_CONTENT: SiteContentSnapshot = {
@@ -543,6 +598,7 @@ export function validateSiteConfig(config: unknown): ValidationResult {
     'eventsDescription',
     'galleryDescription',
     'faqDescription',
+    'signupDescription',
     'footerDescription',
     'footerSocialPrompt',
   ];
@@ -597,8 +653,8 @@ export function validateDirection(item: unknown): ValidationResult {
   if (!isNonEmptyString(d.name, 100)) {
     return { ok: false, error: 'Укажите название направления.' };
   }
-  if (!isNonEmptyString(d.startDate, 80)) {
-    return { ok: false, error: 'Укажите дату ближайшего старта.' };
+  if (!isStringWithin(d.startDate ?? '', 80)) {
+    return { ok: false, error: 'Слишком длинная дата старта (до 80 символов).' };
   }
   if (!isNonEmptyString(d.description, 1500)) {
     return { ok: false, error: 'Укажите описание направления.' };
@@ -802,6 +858,49 @@ export function validateSocialLink(item: unknown): ValidationResult {
     return { ok: false, error: 'Ссылка соцсети должна начинаться с https://.' };
   }
   return { ok: true };
+}
+
+function stripControlChars(input: string): string {
+  return input.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '').trim();
+}
+
+export function isValidApplicationStatus(val: unknown): val is ApplicationStatus {
+  return typeof val === 'string' && VALID_APPLICATION_STATUSES.has(val as ApplicationStatus);
+}
+
+export function validateIntakeApplicationInput(
+  raw: unknown,
+): { ok: true; data: IntakeApplicationInput } | { ok: false; error: string } {
+  if (!raw || typeof raw !== 'object') {
+    return { ok: false, error: 'Передайте корректные данные заявки.' };
+  }
+  const body = raw as Record<string, unknown>;
+  const name = typeof body.name === 'string' ? stripControlChars(body.name) : '';
+  const contact = typeof body.contact === 'string' ? stripControlChars(body.contact) : '';
+  const direction = typeof body.direction === 'string' ? stripControlChars(body.direction) : '';
+  const partnerMode: ApplicationPartnerMode = body.partnerMode === 'pair' ? 'pair' : 'solo';
+  const comment = typeof body.comment === 'string' ? stripControlChars(body.comment) : '';
+
+  if (name.length < 2 || name.length > 80) {
+    return { ok: false, error: 'Укажите ваше имя (от 2 до 80 символов).' };
+  }
+  const contactMeaningful = contact.replace(/[\s()\-+.,]/g, '');
+  if (contact.length < 3 || contact.length > 120 || contactMeaningful.length < 3) {
+    return {
+      ok: false,
+      error: 'Укажите Telegram или ссылку на VK для связи (до 120 символов).',
+    };
+  }
+  if (direction.length < 1 || direction.length > 300) {
+    return { ok: false, error: 'Выберите интересующее направление.' };
+  }
+  if (comment.length > 600) {
+    return { ok: false, error: 'Комментарий не должен превышать 600 символов.' };
+  }
+  return {
+    ok: true,
+    data: { name, contact, direction, partnerMode, comment },
+  };
 }
 
 export function validateFullContentSnapshot(

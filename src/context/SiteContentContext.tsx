@@ -10,10 +10,12 @@ import {
 } from 'react';
 import {
   DEFAULT_SITE_CONTENT,
+  type ApplicationStatus,
   type ClubEventRecord,
   type DirectionRecord,
   type FaqItemRecord,
   type GalleryItemRecord,
+  type IntakeApplicationRecord,
   type PricingOptionRecord,
   type ReorderCollectionKey,
   type ScheduleSlotRecord,
@@ -26,6 +28,7 @@ import {
   changeAdminPassword,
   createAdminUserApi,
   deleteAdminUserApi,
+  deleteApplicationApi,
   deleteClubEventApi,
   deleteDirectionApi,
   deleteFaqItemApi,
@@ -37,6 +40,7 @@ import {
   downloadBackupApi,
   fetchAdminUsersApi,
   fetchAnalyticsApi,
+  fetchApplicationsApi,
   fetchAuditLogsApi,
   fetchAuthStatus,
   fetchSiteContent,
@@ -59,6 +63,7 @@ import {
   saveSocialLinkApi,
   saveVenueApi,
   setupOwnerAccount,
+  updateApplicationApi,
   uploadMediaApi,
   type AnalyticsSummary,
   type AuditLogEntry,
@@ -78,6 +83,7 @@ export type AdminTabKey =
   | 'events'
   | 'gallery'
   | 'faq'
+  | 'applications'
   | 'stats'
   | 'users'
   | 'audit'
@@ -118,6 +124,12 @@ interface SiteContentContextValue {
   rollbackAuditLog: (id: number, usernameFilter?: string) => Promise<AuditLogEntry[]>;
   fetchAnalytics: (days?: number) => Promise<AnalyticsSummary>;
   resetAnalytics: () => Promise<AnalyticsSummary>;
+  fetchApplications: (status?: ApplicationStatus) => Promise<IntakeApplicationRecord[]>;
+  updateApplication: (
+    id: string,
+    patch: { status?: ApplicationStatus; adminNote?: string },
+  ) => Promise<IntakeApplicationRecord[]>;
+  deleteApplication: (id: string) => Promise<IntakeApplicationRecord[]>;
   refreshContent: () => Promise<void>;
   resetDefaults: () => Promise<void>;
   updateSiteConfig: (config: SiteConfigData) => Promise<void>;
@@ -563,6 +575,36 @@ export function SiteContentProvider({ children }: { children: ReactNode }) {
     [requireToken],
   );
 
+  const fetchApplications = useCallback(
+    async (status?: ApplicationStatus): Promise<IntakeApplicationRecord[]> => {
+      const token = requireToken();
+      const res = await fetchApplicationsApi(token, status);
+      return res.applications;
+    },
+    [requireToken],
+  );
+
+  const updateApplication = useCallback(
+    async (
+      id: string,
+      patch: { status?: ApplicationStatus; adminNote?: string },
+    ): Promise<IntakeApplicationRecord[]> => {
+      const token = requireToken();
+      const res = await updateApplicationApi(id, patch, token);
+      return res.applications;
+    },
+    [requireToken],
+  );
+
+  const deleteApplication = useCallback(
+    async (id: string): Promise<IntakeApplicationRecord[]> => {
+      const token = requireToken();
+      const res = await deleteApplicationApi(id, token);
+      return res.applications;
+    },
+    [requireToken],
+  );
+
   const value = useMemo<SiteContentContextValue>(
     () => ({
       content,
@@ -589,6 +631,9 @@ export function SiteContentProvider({ children }: { children: ReactNode }) {
       rollbackAuditLog,
       fetchAnalytics,
       resetAnalytics,
+      fetchApplications,
+      updateApplication,
+      deleteApplication,
       refreshContent,
       resetDefaults,
       updateSiteConfig,
@@ -637,6 +682,9 @@ export function SiteContentProvider({ children }: { children: ReactNode }) {
       rollbackAuditLog,
       fetchAnalytics,
       resetAnalytics,
+      fetchApplications,
+      updateApplication,
+      deleteApplication,
       refreshContent,
       resetDefaults,
       updateSiteConfig,

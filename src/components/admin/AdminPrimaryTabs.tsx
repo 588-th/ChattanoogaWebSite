@@ -435,7 +435,7 @@ export function DirectionsTab({ onStatus, onFooterActionChange }: AdminTabProps)
     setEditing({
       id: generateSafeId('dir'),
       name: '',
-      startDate: '15 января',
+      startDate: '',
       description: '',
       teacherName: '',
       teacherRole: 'Преподаватель',
@@ -512,12 +512,14 @@ export function DirectionsTab({ onStatus, onFooterActionChange }: AdminTabProps)
               />
             </div>
             <div>
-              <label className={labelClass}>Дата старта (после слова «Старт»)</label>
+              <label className={labelClass}>
+                Дата старта (оставьте пустым, если не назначена)
+              </label>
               <input
                 type="text"
                 value={editing.startDate}
                 onChange={(e) => setEditing({ ...editing, startDate: e.target.value })}
-                placeholder="9 декабря"
+                placeholder="10 марта"
                 className={fieldClass}
                 maxLength={60}
               />
@@ -592,7 +594,11 @@ export function DirectionsTab({ onStatus, onFooterActionChange }: AdminTabProps)
               <div>
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <p className="text-xs font-semibold text-[#B86005]">Старт {dir.startDate}</p>
+                    <p className="text-xs font-semibold text-[#B86005]">
+                      {dir.startDate.trim()
+                        ? `Старт ${dir.startDate.trim()}`
+                        : 'Дата не назначена'}
+                    </p>
                     {!isVisible && (
                       <span className="rounded bg-[#EDE7DD] px-1.5 py-0.5 text-[10px] font-semibold text-[#5C554D]">
                         Черновик

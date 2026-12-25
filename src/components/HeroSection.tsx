@@ -7,6 +7,7 @@ export function HeroSection() {
   const visibleDirections = directions.filter((d) => d.isVisible !== false);
   const directionsSummary = visibleDirections.map((d) => d.name).join(' · ');
   const hiddenSections = new Set(siteConfig.hiddenSections ?? []);
+  const showSignupCta = !hiddenSections.has('signup');
   const showScheduleCta = !hiddenSections.has('schedule');
   const showIntakeCta = !hiddenSections.has('intake');
 
@@ -47,25 +48,45 @@ export function HeroSection() {
               </p>
             </div>
 
-            {(showScheduleCta || showIntakeCta) && (
+            {(showSignupCta || showScheduleCta || showIntakeCta) && (
               <div className="mt-9 flex flex-wrap items-center gap-3.5 pt-2">
-                {showScheduleCta && (
+                {showSignupCta ? (
                   <a
-                    href="#schedule"
+                    href="#signup"
+                    data-testid="hero-signup-cta"
                     className="inline-flex min-h-11 shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-lg bg-[#B85A06] px-6 py-3 text-sm font-semibold text-white transition-colors duration-150 hover:bg-[#9E4C05] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#F2A149]"
                   >
-                    <span>Когда собираемся</span>
+                    <span>Записаться на набор</span>
                     <ArrowDown className="h-4 w-4" aria-hidden="true" />
                   </a>
+                ) : (
+                  showScheduleCta && (
+                    <a
+                      href="#schedule"
+                      className="inline-flex min-h-11 shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-lg bg-[#B85A06] px-6 py-3 text-sm font-semibold text-white transition-colors duration-150 hover:bg-[#9E4C05] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#F2A149]"
+                    >
+                      <span>Когда собираемся</span>
+                      <ArrowDown className="h-4 w-4" aria-hidden="true" />
+                    </a>
+                  )
                 )}
 
-                {showIntakeCta && (
+                {showSignupCta && showScheduleCta ? (
                   <a
-                    href="#intake"
+                    href="#schedule"
                     className="inline-flex min-h-11 shrink-0 items-center justify-center whitespace-nowrap rounded-lg border border-white/25 bg-white/5 px-6 py-3 text-sm font-semibold text-[#FAF4E8] transition-colors duration-150 hover:border-[#F2A149] hover:bg-white/10 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#F2A149]"
                   >
-                    Что мы танцуем
+                    Когда собираемся
                   </a>
+                ) : (
+                  showIntakeCta && (
+                    <a
+                      href="#intake"
+                      className="inline-flex min-h-11 shrink-0 items-center justify-center whitespace-nowrap rounded-lg border border-white/25 bg-white/5 px-6 py-3 text-sm font-semibold text-[#FAF4E8] transition-colors duration-150 hover:border-[#F2A149] hover:bg-white/10 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#F2A149]"
+                    >
+                      Что мы танцуем
+                    </a>
+                  )
                 )}
               </div>
             )}

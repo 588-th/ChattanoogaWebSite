@@ -10,6 +10,7 @@ const FOOTER_LINKS: ReadonlyArray<{ key: SiteSectionKey; href: string; label: st
   { key: 'events', href: '#events', label: 'Вечеринки' },
   { key: 'gallery', href: '#gallery', label: 'Фото' },
   { key: 'faq', href: '#faq', label: 'Впервые у нас' },
+  { key: 'signup', href: '#signup', label: 'Записаться' },
 ];
 
 export function FooterSection() {

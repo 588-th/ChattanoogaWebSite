@@ -46,17 +46,20 @@ import {
 } from './server/auditDiff.ts';
 import {
   generateSafeId,
+  isValidApplicationStatus,
   isValidDocId,
   validateClubEvent,
   validateDirection,
   validateFaqItem,
   validateFullContentSnapshot,
   validateGalleryItem,
+  validateIntakeApplicationInput,
   validatePricingOption,
   validateScheduleSlot,
   validateSiteConfig,
   validateSocialLink,
   validateVenue,
+  type ApplicationStatus,
   type ClubEventRecord,
   type DirectionRecord,
   type FaqItemRecord,
@@ -117,7 +120,16 @@ const LOGIN_WINDOW_MS = 15 * 60 * 1000;
 const LOGIN_MAX_ATTEMPTS = 20;
 const VISIT_WINDOW_MS = 15 * 60 * 1000;
 const VISIT_MAX_PER_WINDOW = 60;
+const APPLICATION_WINDOW_MS = 15 * 60 * 1000;
+const APPLICATION_MAX_PER_WINDOW = 5;
 const MAX_RATE_BUCKETS = 5000;
+
+const APPLICATION_STATUS_LABELS: Record<ApplicationStatus, string> = {
+  new: 'Новая',
+  contacted: 'Связались',
+  enrolled: 'Записан(а)',
+  archived: 'Архив',
+};
 
 const BOT_UA_RE =
   /bot|crawler|spider|slurp|bingpreview|mediapartners|facebookexternalhit|telegrambot|whatsapp|vkshare|lighthouse|headlesschrome|phantomjs|puppeteer|playwright|curl\/|wget\/|python-requests|go-http-client|uptime|monitor/i;
@@ -207,6 +219,7 @@ export function createApiApp(db: ClubDatabase, options: ServerOptions = {}) {
   const revokedJtis = new Map<string, number>();
   const loginAttempts = new Map<string, RateLimitBucket>();
   const visitAttempts = new Map<string, RateLimitBucket>();
+  const applicationAttempts = new Map<string, RateLimitBucket>();
   const analyticsSalt = db.getAnalyticsSalt();
 
   function revokeSessionJti(jti: string, expSec: number): void {
@@ -243,6 +256,21 @@ export function createApiApp(db: ClubDatabase, options: ServerOptions = {}) {
       return true;
     }
     if (bucket.count >= VISIT_MAX_PER_WINDOW) {
+      return false;
+    }
+    bucket.count += 1;
+    return true;
+  }
+
+  function checkApplicationRateLimit(ip: string): boolean {
+    const now = Date.now();
+    const bucket = applicationAttempts.get(ip);
+    if (!bucket || bucket.resetAt <= now) {
+      if (applicationAttempts.size >= MAX_RATE_BUCKETS) applicationAttempts.clear();
+      applicationAttempts.set(ip, { count: 1, resetAt: now + APPLICATION_WINDOW_MS });
+      return true;
+    }
+    if (bucket.count >= APPLICATION_MAX_PER_WINDOW) {
       return false;
     }
     bucket.count += 1;
@@ -436,6 +464,45 @@ export function createApiApp(db: ClubDatabase, options: ServerOptions = {}) {
       // Never break page rendering on analytics write errors
     }
     res.status(204).end();
+  });
+
+  // Public intake application submission (rate-limited + anti-spam honeypot)
+  app.post('/api/applications', (req, res) => {
+    const clientIp = req.ip || 'unknown';
+    if (!checkApplicationRateLimit(clientIp)) {
+      res.status(429).json({
+        error: 'Слишком много заявок за короткое время. Попробуйте снова через несколько минут.',
+      });
+      return;
+    }
+
+    // Silent anti-spam honeypot: bots filling hidden field get a clean 201 without storing spam
+    const honeypot = typeof req.body?.website === 'string' ? req.body.website.trim() : '';
+    if (honeypot.length > 0) {
+      res.status(201).json({ ok: true });
+      return;
+    }
+
+    const check = validateIntakeApplicationInput(req.body);
+    if (!check.ok) {
+      res.status(400).json({ error: check.error });
+      return;
+    }
+
+    try {
+      const id = generateSafeId('app');
+      db.createIntakeApplication({
+        id,
+        name: check.data.name,
+        contact: check.data.contact,
+        direction: check.data.direction,
+        partnerMode: check.data.partnerMode,
+        comment: check.data.comment,
+      });
+      res.status(201).json({ ok: true, id });
+    } catch {
+      res.status(500).json({ error: 'Не удалось сохранить заявку. Попробуйте чуть позже.' });
+    }
   });
 
   app.get('/uploads/:filename', (req, res) => {
@@ -979,6 +1046,76 @@ export function createApiApp(db: ClubDatabase, options: ServerOptions = {}) {
       'Сброшена статистика посещений сайта',
     );
     res.json(db.getAnalyticsSummary(30));
+  });
+
+  // ── Intake applications management (authenticated admins only) ────────────
+  app.get('/api/admin/applications', requireAdmin, (req, res) => {
+    const rawStatus = typeof req.query.status === 'string' ? req.query.status.trim() : '';
+    const statusFilter = rawStatus && isValidApplicationStatus(rawStatus) ? rawStatus : undefined;
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ applications: db.listIntakeApplications(statusFilter) });
+  });
+
+  app.patch('/api/admin/applications/:id', requireAdmin, (req, res) => {
+    const id = String(req.params.id ?? '');
+    if (!isValidDocId(id)) {
+      res.status(400).json({ error: 'Некорректный идентификатор заявки.' });
+      return;
+    }
+
+    const patch: { status?: ApplicationStatus; adminNote?: string } = {};
+    if (req.body?.status !== undefined) {
+      if (!isValidApplicationStatus(req.body.status)) {
+        res.status(400).json({ error: 'Некорректный статус заявки.' });
+        return;
+      }
+      patch.status = req.body.status;
+    }
+    if (req.body?.adminNote !== undefined) {
+      if (typeof req.body.adminNote !== 'string' || req.body.adminNote.length > 500) {
+        res.status(400).json({ error: 'Заметка администратора не должна превышать 500 символов.' });
+        return;
+      }
+      patch.adminNote = req.body.adminNote.trim();
+    }
+    if (patch.status === undefined && patch.adminNote === undefined) {
+      res.status(400).json({ error: 'Не переданы поля для обновления.' });
+      return;
+    }
+
+    const updated = db.updateIntakeApplication(id, patch);
+    if (!updated) {
+      res.status(404).json({ error: 'Заявка не найдена.' });
+      return;
+    }
+
+    const summary =
+      patch.status !== undefined
+        ? `Статус заявки от «${updated.name}» изменён: «${APPLICATION_STATUS_LABELS[patch.status]}»`
+        : `Обновлена заметка к заявке от «${updated.name}»`;
+    logActorAction(res, 'application.update', 'Заявки', summary, id);
+    res.json({ application: updated, applications: db.listIntakeApplications() });
+  });
+
+  app.delete('/api/admin/applications/:id', requireAdmin, (req, res) => {
+    const id = String(req.params.id ?? '');
+    if (!isValidDocId(id)) {
+      res.status(400).json({ error: 'Некорректный идентификатор заявки.' });
+      return;
+    }
+    const { deleted, name } = db.deleteIntakeApplication(id);
+    if (!deleted) {
+      res.status(404).json({ error: 'Заявка не найдена.' });
+      return;
+    }
+    logActorAction(
+      res,
+      'application.delete',
+      'Заявки',
+      `Удалена заявка от «${name ?? id}»`,
+      id,
+    );
+    res.json({ ok: true, applications: db.listIntakeApplications() });
   });
 
   // ── Owner-only JSON backup & restore (content only; never password hashes) ─

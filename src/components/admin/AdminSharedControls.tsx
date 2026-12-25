@@ -55,6 +55,7 @@ export function SectionIntroEditor({
     | 'eventsDescription'
     | 'galleryDescription'
     | 'faqDescription'
+    | 'signupDescription'
   >;
   descriptionLabel: string;
   eyebrowKey?: 'scheduleEyebrow';
@@ -154,9 +155,9 @@ export function SectionIntroEditor({
 }
 
 const ALLOWED_IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
-const MAX_DIMENSION = 1600;
-const DIRECT_PASS_MAX_BYTES = 120 * 1024;
-const CLIENT_COMPRESSION_QUALITY = 0.84;
+const MAX_DIMENSION = 2200;
+const DIRECT_PASS_MAX_BYTES = 9 * 1024 * 1024; // Send untouched original to server sharp for a single clean pass
+const CLIENT_COMPRESSION_QUALITY = 0.93;
 
 function formatBytesShort(bytes: number): string {
   if (bytes >= 1024 * 1024) {
@@ -207,15 +208,15 @@ async function prepareImageDataUrl(
   }
 
   const rawDataUrl = await readFileAsDataUrl(file);
-  const img = await loadImageElement(rawDataUrl);
 
-  const withinDimensions =
-    img.naturalWidth <= MAX_DIMENSION && img.naturalHeight <= MAX_DIMENSION;
-
-  // Already tiny & within target dimensions — no need to re-encode on client
-  if (withinDimensions && file.size <= DIRECT_PASS_MAX_BYTES) {
+  // Send untouched originals <= 9 MB straight to the server so sharp encodes ONCE without double lossy compression
+  if (file.size <= DIRECT_PASS_MAX_BYTES) {
     return { dataUrl: rawDataUrl, originalFileBytes: file.size };
   }
+
+  const img = await loadImageElement(rawDataUrl);
+  const withinDimensions =
+    img.naturalWidth <= MAX_DIMENSION && img.naturalHeight <= MAX_DIMENSION;
 
   const scale = Math.min(1, MAX_DIMENSION / Math.max(img.naturalWidth, img.naturalHeight, 1));
   const width = Math.max(1, Math.round(img.naturalWidth * scale));
@@ -416,7 +417,7 @@ export function MediaUrlField({
             disabled={uploading}
             onClick={() => fileInputRef.current?.click()}
             data-testid="media-upload-btn"
-          title="Фото автоматически сжимается в WebP до 1600px без заметной потери качества"
+            title="Фото автоматически сжимается в WebP до 2200px с сохранением высокого качества"
             className="inline-flex items-center gap-1 rounded-md border border-[#D8D0C5] bg-white px-2.5 py-1 text-xs font-semibold text-[#1A1714] transition-colors hover:border-[#1A1714] hover:bg-[#F3EFE8] disabled:opacity-50"
           >
             {uploading ? (

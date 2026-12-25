@@ -9,6 +9,7 @@ import { VenuesSection } from './components/VenuesSection';
 import { EventsCarousel } from './components/EventsCarousel';
 import { GallerySection } from './components/GallerySection';
 import { FaqSection } from './components/FaqSection';
+import { SignupSection } from './components/SignupSection';
 import { FooterSection } from './components/FooterSection';
 
 const AdminPanel = lazy(() =>
@@ -30,6 +31,7 @@ function PageContent() {
         {!hidden.has('events') && <EventsCarousel />}
         {!hidden.has('gallery') && <GallerySection />}
         {!hidden.has('faq') && <FaqSection />}
+        {!hidden.has('signup') && <SignupSection />}
       </main>
       <FooterSection />
       {adminPanelOpen && (

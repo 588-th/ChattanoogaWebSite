@@ -11,6 +11,7 @@ const NAV_LINKS: ReadonlyArray<{ key: SiteSectionKey; href: string; label: strin
   { key: 'venues', href: '#venues', label: 'Залы' },
   { key: 'events', href: '#events', label: 'Вечеринки' },
   { key: 'gallery', href: '#gallery', label: 'Фото' },
+  { key: 'signup', href: '#signup', label: 'Запись' },
 ];
 
 export function Header() {

@@ -66,6 +66,7 @@ const SITE_CONFIG_FIELD_LABELS: Array<{ key: keyof SiteConfigData; label: string
   { key: 'eventsDescription', label: 'описание вечеринок' },
   { key: 'galleryDescription', label: 'описание галереи' },
   { key: 'faqDescription', label: 'описание вопросов' },
+  { key: 'signupDescription', label: 'описание формы записи' },
   { key: 'footerDescription', label: 'текст в подвале' },
   { key: 'footerSocialPrompt', label: 'подпись соцсетей в подвале' },
   { key: 'vkUrl', label: 'ссылка ВКонтакте' },
@@ -139,15 +140,16 @@ export function describeDirectionSave(
   before: DirectionRecord | undefined,
   after: DirectionRecord,
 ): { action: string; summary: string } {
+  const formatStart = (val: string) => (val.trim() ? val.trim() : 'не назначена');
   if (!before) {
     return {
       action: 'direction.create',
-      summary: `Добавлено направление «${after.name}» (старт ${after.startDate})`,
+      summary: `Добавлено направление «${after.name}» (старт: ${formatStart(after.startDate)})`,
     };
   }
   const changed: string[] = [];
   if (before.name !== after.name) changed.push('название');
-  if (before.startDate !== after.startDate) changed.push(`старт → ${after.startDate}`);
+  if (before.startDate !== after.startDate) changed.push(`старт → ${formatStart(after.startDate)}`);
   if (before.description !== after.description) changed.push('описание');
   if (before.teacherName !== after.teacherName) changed.push('преподаватель');
   if (before.teacherRole !== after.teacherRole) changed.push('роль преподавателя');
