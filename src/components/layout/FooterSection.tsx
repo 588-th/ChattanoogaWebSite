@@ -1,9 +1,12 @@
-import { useState } from 'react';
+import { lazy, Suspense, useState } from 'react';
 import { ArrowUpRight } from 'lucide-react';
 import { useSiteContent } from '../../context/SiteContentContext';
 import type { SiteSectionKey } from '../../data/cmsSchema';
 import { ClubLogo, isBuiltinVectorLogo } from '../common/ClubLogo';
-import { PrivacyPolicyModal } from '../common/PrivacyPolicyModal';
+
+const PrivacyPolicyModal = lazy(() =>
+  import('../common/PrivacyPolicyModal').then((mod) => ({ default: mod.PrivacyPolicyModal })),
+);
 
 const FOOTER_LINKS: ReadonlyArray<{ key: SiteSectionKey; href: string; label: string }> = [
   { key: 'intake', href: '#intake', label: 'Танцы' },
@@ -113,7 +116,11 @@ export function FooterSection() {
         </div>
       </div>
 
-      <PrivacyPolicyModal open={policyOpen} onClose={() => setPolicyOpen(false)} />
+      {policyOpen && (
+        <Suspense fallback={null}>
+          <PrivacyPolicyModal open={policyOpen} onClose={() => setPolicyOpen(false)} />
+        </Suspense>
+      )}
     </footer>
   );
 }

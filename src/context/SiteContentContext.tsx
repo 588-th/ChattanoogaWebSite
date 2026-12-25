@@ -24,58 +24,19 @@ import {
   type SocialLinkRecord,
   type VenueRecord,
 } from '../data/cmsSchema';
-import {
-  changeAdminPassword,
-  createAdminUserApi,
-  deleteAdminUserApi,
-  deleteApplicationApi,
-  deleteClubEventApi,
-  deleteDirectionApi,
-  deleteFaqItemApi,
-  deleteGalleryItemApi,
-  deleteMediaFileApi,
-  deletePricingOptionApi,
-  deleteScheduleSlotApi,
-  deleteSocialLinkApi,
-  deleteVenueApi,
-  downloadBackupApi,
-  fetchAdminUsersApi,
-  fetchAnalyticsApi,
-  fetchApplicationsApi,
-  fetchAuditLogsApi,
-  fetchAuthStatus,
-  fetchMediaLibraryApi,
-  fetchSiteContent,
-  loginAdmin,
-  logoutAdmin,
-  recordPageVisitApi,
-  reorderCollectionApi,
-  resetAdminUserPasswordApi,
-  resetAnalyticsApi,
-  resetDefaultsApi,
-  restoreBackupApi,
-  rollbackAuditLogApi,
-  saveClubEventApi,
-  saveDirectionApi,
-  saveFaqItemApi,
-  saveGalleryItemApi,
-  savePricingOptionApi,
-  saveScheduleSlotApi,
-  saveSiteConfigApi,
-  saveSocialLinkApi,
-  saveVenueApi,
-  setupOwnerAccount,
-  updateApplicationApi,
-  uploadMediaApi,
-  type AnalyticsSummary,
-  type AuditLogEntry,
-  type AuthStatusResponse,
-  type AuthUserSummary,
-  type MediaLibraryResponse,
-  type PublicAdminUser,
-  type SiteBackupPayload,
-  type UploadMediaResult,
+import { fetchSiteContent, recordPageVisitApi } from '../services/publicApi';
+import type {
+  AnalyticsSummary,
+  AuditLogEntry,
+  AuthStatusResponse,
+  AuthUserSummary,
+  MediaLibraryResponse,
+  PublicAdminUser,
+  SiteBackupPayload,
+  UploadMediaResult,
 } from '../services/apiService';
+
+const loadAdminApi = () => import('../services/apiService');
 
 export type AdminTabKey =
   | 'general'
@@ -97,6 +58,21 @@ function isAdminRoute(): boolean {
   if (typeof window === 'undefined') return false;
   const p = window.location.pathname.replace(/\/+$/, '');
   return p === '/admin' || window.location.hash === '#admin';
+}
+
+function readHydratedInitialContent(): SiteContentSnapshot | null {
+  if (typeof document === 'undefined') return null;
+  const el = document.getElementById('__INITIAL_CONTENT__');
+  if (!el || !el.textContent) return null;
+  try {
+    const parsed = JSON.parse(el.textContent) as SiteContentSnapshot;
+    if (parsed && typeof parsed === 'object' && parsed.siteConfig && Array.isArray(parsed.directions)) {
+      return parsed;
+    }
+  } catch {
+    // Fall back to /api/content fetch if inline payload is malformed
+  }
+  return null;
 }
 
 interface SiteContentContextValue {
@@ -164,8 +140,16 @@ interface SiteContentContextValue {
 const SiteContentContext = createContext<SiteContentContextValue | null>(null);
 
 export function SiteContentProvider({ children }: { children: ReactNode }) {
-  const [content, setContent] = useState<SiteContentSnapshot>(DEFAULT_SITE_CONTENT);
-  const [loading, setLoading] = useState(true);
+  const initialHydratedRef = useRef<SiteContentSnapshot | null | undefined>(undefined);
+  if (initialHydratedRef.current === undefined) {
+    initialHydratedRef.current = readHydratedInitialContent();
+  }
+  const hasHydratedContent = initialHydratedRef.current !== null;
+
+  const [content, setContent] = useState<SiteContentSnapshot>(
+    () => initialHydratedRef.current ?? DEFAULT_SITE_CONTENT,
+  );
+  const [loading, setLoading] = useState(!hasHydratedContent);
 
   // Session Bearer token kept strictly in React memory (never localStorage/sessionStorage)
   const [authToken, setAuthToken] = useState<string | null>(null);
@@ -198,7 +182,8 @@ export function SiteContentProvider({ children }: { children: ReactNode }) {
   const refreshAuthStatus = useCallback(async () => {
     const activeToken = authTokenRef.current;
     try {
-      const status = await fetchAuthStatus(activeToken);
+      const api = await loadAdminApi();
+      const status = await api.fetchAuthStatus(activeToken);
       setAuthStatus(status);
       if (!status.authenticated && activeToken) {
         authTokenRef.current = null;
@@ -214,17 +199,53 @@ export function SiteContentProvider({ children }: { children: ReactNode }) {
   const visitRecordedRef = useRef(false);
 
   useEffect(() => {
-    void refreshContent();
+    if (!hasHydratedContent) {
+      void refreshContent();
+    }
     if (isAdminRoute()) {
       void refreshAuthStatus();
     }
-  }, [refreshContent, refreshAuthStatus]);
+  }, [hasHydratedContent, refreshContent, refreshAuthStatus]);
 
+  // Defer non-critical analytics beacon until after load/idle so it stays off the critical path
   useEffect(() => {
     if (visitRecordedRef.current) return;
     if (isAdminRoute()) return;
-    visitRecordedRef.current = true;
-    recordPageVisitApi(typeof document !== 'undefined' ? document.referrer : '');
+
+    const sendVisit = () => {
+      if (visitRecordedRef.current) return;
+      visitRecordedRef.current = true;
+      recordPageVisitApi(typeof document !== 'undefined' ? document.referrer : '');
+    };
+
+    let timerId: number | null = null;
+    let idleId: number | null = null;
+    const win = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+
+    const scheduleIdle = () => {
+      if (typeof win.requestIdleCallback === 'function') {
+        idleId = win.requestIdleCallback(sendVisit, { timeout: 3000 });
+      } else {
+        timerId = window.setTimeout(sendVisit, 2000);
+      }
+    };
+
+    if (document.readyState === 'complete') {
+      scheduleIdle();
+    } else {
+      window.addEventListener('load', scheduleIdle, { once: true });
+    }
+
+    return () => {
+      window.removeEventListener('load', scheduleIdle);
+      if (timerId !== null) window.clearTimeout(timerId);
+      if (idleId !== null && typeof win.cancelIdleCallback === 'function') {
+        win.cancelIdleCallback(idleId);
+      }
+    };
   }, []);
 
   useEffect(() => {
@@ -267,7 +288,8 @@ export function SiteContentProvider({ children }: { children: ReactNode }) {
 
   const setupOwner = useCallback(
     async (username: string, displayName: string, password: string) => {
-      const res = await setupOwnerAccount(username, displayName, password);
+      const api = await loadAdminApi();
+      const res = await api.setupOwnerAccount(username, displayName, password);
       authTokenRef.current = res.token;
       setAuthToken(res.token);
       setActiveAdminTab('general');
@@ -283,7 +305,8 @@ export function SiteContentProvider({ children }: { children: ReactNode }) {
   );
 
   const signInWithCredentials = useCallback(async (username: string, password: string) => {
-    const res = await loginAdmin(username, password);
+    const api = await loadAdminApi();
+    const res = await api.loginAdmin(username, password);
     authTokenRef.current = res.token;
     setAuthToken(res.token);
     setActiveAdminTab('general');
@@ -299,7 +322,8 @@ export function SiteContentProvider({ children }: { children: ReactNode }) {
   const updatePassword = useCallback(
     async (currentPassword: string, newPassword: string) => {
       const token = requireToken();
-      const res = await changeAdminPassword(currentPassword, newPassword, token);
+      const api = await loadAdminApi();
+      const res = await api.changeAdminPassword(currentPassword, newPassword, token);
       if (res.token) {
         authTokenRef.current = res.token;
         setAuthToken(res.token);
@@ -316,7 +340,8 @@ export function SiteContentProvider({ children }: { children: ReactNode }) {
     setAuthStatus((prev) => ({ ...prev, authenticated: false, user: undefined }));
     if (token) {
       try {
-        await logoutAdmin(token);
+        const api = await loadAdminApi();
+        await api.logoutAdmin(token);
       } catch {
         // Ignore network errors on logout after clearing local memory token
       }
@@ -325,7 +350,8 @@ export function SiteContentProvider({ children }: { children: ReactNode }) {
 
   const listAdminUsers = useCallback(async (): Promise<PublicAdminUser[]> => {
     const token = requireToken();
-    const res = await fetchAdminUsersApi(token);
+    const api = await loadAdminApi();
+    const res = await api.fetchAdminUsersApi(token);
     return res.users;
   }, [requireToken]);
 
@@ -336,7 +362,8 @@ export function SiteContentProvider({ children }: { children: ReactNode }) {
       password: string;
     }): Promise<PublicAdminUser[]> => {
       const token = requireToken();
-      const res = await createAdminUserApi(input, token);
+      const api = await loadAdminApi();
+      const res = await api.createAdminUserApi(input, token);
       return res.users;
     },
     [requireToken],
@@ -345,7 +372,8 @@ export function SiteContentProvider({ children }: { children: ReactNode }) {
   const deleteAdminUser = useCallback(
     async (id: string): Promise<PublicAdminUser[]> => {
       const token = requireToken();
-      const res = await deleteAdminUserApi(id, token);
+      const api = await loadAdminApi();
+      const res = await api.deleteAdminUserApi(id, token);
       return res.users;
     },
     [requireToken],
@@ -354,7 +382,8 @@ export function SiteContentProvider({ children }: { children: ReactNode }) {
   const resetAdminUserPassword = useCallback(
     async (id: string, newPassword: string): Promise<void> => {
       const token = requireToken();
-      await resetAdminUserPasswordApi(id, newPassword, token);
+      const api = await loadAdminApi();
+      await api.resetAdminUserPasswordApi(id, newPassword, token);
     },
     [requireToken],
   );
@@ -362,7 +391,8 @@ export function SiteContentProvider({ children }: { children: ReactNode }) {
   const listAuditLogs = useCallback(
     async (options?: { limit?: number; username?: string }): Promise<AuditLogEntry[]> => {
       const token = requireToken();
-      const res = await fetchAuditLogsApi(token, options);
+      const api = await loadAdminApi();
+      const res = await api.fetchAuditLogsApi(token, options);
       return res.logs;
     },
     [requireToken],
@@ -371,7 +401,8 @@ export function SiteContentProvider({ children }: { children: ReactNode }) {
   const rollbackAuditLog = useCallback(
     async (id: number, usernameFilter?: string): Promise<AuditLogEntry[]> => {
       const token = requireToken();
-      const res = await rollbackAuditLogApi(id, token, usernameFilter);
+      const api = await loadAdminApi();
+      const res = await api.rollbackAuditLogApi(id, token, usernameFilter);
       setContent(res.content);
       return res.logs;
     },
@@ -381,26 +412,30 @@ export function SiteContentProvider({ children }: { children: ReactNode }) {
   const fetchAnalytics = useCallback(
     async (days = 30): Promise<AnalyticsSummary> => {
       const token = requireToken();
-      return fetchAnalyticsApi(token, days);
+      const api = await loadAdminApi();
+      return api.fetchAnalyticsApi(token, days);
     },
     [requireToken],
   );
 
   const resetAnalytics = useCallback(async (): Promise<AnalyticsSummary> => {
     const token = requireToken();
-    return resetAnalyticsApi(token);
+    const api = await loadAdminApi();
+    return api.resetAnalyticsApi(token);
   }, [requireToken]);
 
   const resetDefaults = useCallback(async () => {
     const token = requireToken();
-    const next = await resetDefaultsApi(token);
+    const api = await loadAdminApi();
+    const next = await api.resetDefaultsApi(token);
     setContent(next);
   }, [requireToken]);
 
   const updateSiteConfig = useCallback(
     async (config: SiteConfigData) => {
       const token = requireToken();
-      const next = await saveSiteConfigApi(config, token);
+      const api = await loadAdminApi();
+      const next = await api.saveSiteConfigApi(config, token);
       setContent(next);
     },
     [requireToken],
@@ -409,7 +444,8 @@ export function SiteContentProvider({ children }: { children: ReactNode }) {
   const upsertDirection = useCallback(
     async (item: DirectionRecord) => {
       const token = requireToken();
-      const next = await saveDirectionApi(item, token);
+      const api = await loadAdminApi();
+      const next = await api.saveDirectionApi(item, token);
       setContent(next);
     },
     [requireToken],
@@ -418,7 +454,8 @@ export function SiteContentProvider({ children }: { children: ReactNode }) {
   const deleteDirection = useCallback(
     async (id: string) => {
       const token = requireToken();
-      const next = await deleteDirectionApi(id, token);
+      const api = await loadAdminApi();
+      const next = await api.deleteDirectionApi(id, token);
       setContent(next);
     },
     [requireToken],
@@ -427,7 +464,8 @@ export function SiteContentProvider({ children }: { children: ReactNode }) {
   const upsertScheduleSlot = useCallback(
     async (item: ScheduleSlotRecord) => {
       const token = requireToken();
-      const next = await saveScheduleSlotApi(item, token);
+      const api = await loadAdminApi();
+      const next = await api.saveScheduleSlotApi(item, token);
       setContent(next);
     },
     [requireToken],
@@ -436,7 +474,8 @@ export function SiteContentProvider({ children }: { children: ReactNode }) {
   const deleteScheduleSlot = useCallback(
     async (id: string) => {
       const token = requireToken();
-      const next = await deleteScheduleSlotApi(id, token);
+      const api = await loadAdminApi();
+      const next = await api.deleteScheduleSlotApi(id, token);
       setContent(next);
     },
     [requireToken],
@@ -445,7 +484,8 @@ export function SiteContentProvider({ children }: { children: ReactNode }) {
   const upsertPricingOption = useCallback(
     async (item: PricingOptionRecord) => {
       const token = requireToken();
-      const next = await savePricingOptionApi(item, token);
+      const api = await loadAdminApi();
+      const next = await api.savePricingOptionApi(item, token);
       setContent(next);
     },
     [requireToken],
@@ -454,7 +494,8 @@ export function SiteContentProvider({ children }: { children: ReactNode }) {
   const deletePricingOption = useCallback(
     async (id: string) => {
       const token = requireToken();
-      const next = await deletePricingOptionApi(id, token);
+      const api = await loadAdminApi();
+      const next = await api.deletePricingOptionApi(id, token);
       setContent(next);
     },
     [requireToken],
@@ -463,7 +504,8 @@ export function SiteContentProvider({ children }: { children: ReactNode }) {
   const upsertVenue = useCallback(
     async (item: VenueRecord) => {
       const token = requireToken();
-      const next = await saveVenueApi(item, token);
+      const api = await loadAdminApi();
+      const next = await api.saveVenueApi(item, token);
       setContent(next);
     },
     [requireToken],
@@ -472,7 +514,8 @@ export function SiteContentProvider({ children }: { children: ReactNode }) {
   const deleteVenue = useCallback(
     async (id: string) => {
       const token = requireToken();
-      const next = await deleteVenueApi(id, token);
+      const api = await loadAdminApi();
+      const next = await api.deleteVenueApi(id, token);
       setContent(next);
     },
     [requireToken],
@@ -481,7 +524,8 @@ export function SiteContentProvider({ children }: { children: ReactNode }) {
   const upsertClubEvent = useCallback(
     async (item: ClubEventRecord) => {
       const token = requireToken();
-      const next = await saveClubEventApi(item, token);
+      const api = await loadAdminApi();
+      const next = await api.saveClubEventApi(item, token);
       setContent(next);
     },
     [requireToken],
@@ -490,7 +534,8 @@ export function SiteContentProvider({ children }: { children: ReactNode }) {
   const deleteClubEvent = useCallback(
     async (id: string) => {
       const token = requireToken();
-      const next = await deleteClubEventApi(id, token);
+      const api = await loadAdminApi();
+      const next = await api.deleteClubEventApi(id, token);
       setContent(next);
     },
     [requireToken],
@@ -499,7 +544,8 @@ export function SiteContentProvider({ children }: { children: ReactNode }) {
   const upsertGalleryItem = useCallback(
     async (item: GalleryItemRecord) => {
       const token = requireToken();
-      const next = await saveGalleryItemApi(item, token);
+      const api = await loadAdminApi();
+      const next = await api.saveGalleryItemApi(item, token);
       setContent(next);
     },
     [requireToken],
@@ -508,7 +554,8 @@ export function SiteContentProvider({ children }: { children: ReactNode }) {
   const deleteGalleryItem = useCallback(
     async (id: string) => {
       const token = requireToken();
-      const next = await deleteGalleryItemApi(id, token);
+      const api = await loadAdminApi();
+      const next = await api.deleteGalleryItemApi(id, token);
       setContent(next);
     },
     [requireToken],
@@ -517,7 +564,8 @@ export function SiteContentProvider({ children }: { children: ReactNode }) {
   const upsertFaqItem = useCallback(
     async (item: FaqItemRecord) => {
       const token = requireToken();
-      const next = await saveFaqItemApi(item, token);
+      const api = await loadAdminApi();
+      const next = await api.saveFaqItemApi(item, token);
       setContent(next);
     },
     [requireToken],
@@ -526,7 +574,8 @@ export function SiteContentProvider({ children }: { children: ReactNode }) {
   const deleteFaqItem = useCallback(
     async (id: string) => {
       const token = requireToken();
-      const next = await deleteFaqItemApi(id, token);
+      const api = await loadAdminApi();
+      const next = await api.deleteFaqItemApi(id, token);
       setContent(next);
     },
     [requireToken],
@@ -535,7 +584,8 @@ export function SiteContentProvider({ children }: { children: ReactNode }) {
   const upsertSocialLink = useCallback(
     async (item: SocialLinkRecord) => {
       const token = requireToken();
-      const next = await saveSocialLinkApi(item, token);
+      const api = await loadAdminApi();
+      const next = await api.saveSocialLinkApi(item, token);
       setContent(next);
     },
     [requireToken],
@@ -544,7 +594,8 @@ export function SiteContentProvider({ children }: { children: ReactNode }) {
   const deleteSocialLink = useCallback(
     async (id: string) => {
       const token = requireToken();
-      const next = await deleteSocialLinkApi(id, token);
+      const api = await loadAdminApi();
+      const next = await api.deleteSocialLinkApi(id, token);
       setContent(next);
     },
     [requireToken],
@@ -553,7 +604,8 @@ export function SiteContentProvider({ children }: { children: ReactNode }) {
   const reorderItems = useCallback(
     async (collection: ReorderCollectionKey, orderedIds: string[]) => {
       const token = requireToken();
-      const next = await reorderCollectionApi(collection, orderedIds, token);
+      const api = await loadAdminApi();
+      const next = await api.reorderCollectionApi(collection, orderedIds, token);
       setContent(next);
     },
     [requireToken],
@@ -562,33 +614,38 @@ export function SiteContentProvider({ children }: { children: ReactNode }) {
   const uploadMediaFile = useCallback(
     async (dataUrl: string): Promise<UploadMediaResult> => {
       const token = requireToken();
-      return uploadMediaApi(dataUrl, token);
+      const api = await loadAdminApi();
+      return api.uploadMediaApi(dataUrl, token);
     },
     [requireToken],
   );
 
   const fetchMediaLibrary = useCallback(async (): Promise<MediaLibraryResponse> => {
     const token = requireToken();
-    return fetchMediaLibraryApi(token);
+    const api = await loadAdminApi();
+    return api.fetchMediaLibraryApi(token);
   }, [requireToken]);
 
   const deleteMediaFile = useCallback(
     async (filename: string): Promise<MediaLibraryResponse> => {
       const token = requireToken();
-      return deleteMediaFileApi(filename, token);
+      const api = await loadAdminApi();
+      return api.deleteMediaFileApi(filename, token);
     },
     [requireToken],
   );
 
   const exportBackup = useCallback(async (): Promise<SiteBackupPayload> => {
     const token = requireToken();
-    return downloadBackupApi(token);
+    const api = await loadAdminApi();
+    return api.downloadBackupApi(token);
   }, [requireToken]);
 
   const restoreBackup = useCallback(
     async (payload: unknown): Promise<void> => {
       const token = requireToken();
-      const next = await restoreBackupApi(payload, token);
+      const api = await loadAdminApi();
+      const next = await api.restoreBackupApi(payload, token);
       setContent(next);
     },
     [requireToken],
@@ -597,7 +654,8 @@ export function SiteContentProvider({ children }: { children: ReactNode }) {
   const fetchApplications = useCallback(
     async (status?: ApplicationStatus): Promise<IntakeApplicationRecord[]> => {
       const token = requireToken();
-      const res = await fetchApplicationsApi(token, status);
+      const api = await loadAdminApi();
+      const res = await api.fetchApplicationsApi(token, status);
       return res.applications;
     },
     [requireToken],
@@ -609,7 +667,8 @@ export function SiteContentProvider({ children }: { children: ReactNode }) {
       patch: { status?: ApplicationStatus; adminNote?: string },
     ): Promise<IntakeApplicationRecord[]> => {
       const token = requireToken();
-      const res = await updateApplicationApi(id, patch, token);
+      const api = await loadAdminApi();
+      const res = await api.updateApplicationApi(id, patch, token);
       return res.applications;
     },
     [requireToken],
@@ -618,7 +677,8 @@ export function SiteContentProvider({ children }: { children: ReactNode }) {
   const deleteApplication = useCallback(
     async (id: string): Promise<IntakeApplicationRecord[]> => {
       const token = requireToken();
-      const res = await deleteApplicationApi(id, token);
+      const api = await loadAdminApi();
+      const res = await api.deleteApplicationApi(id, token);
       return res.applications;
     },
     [requireToken],

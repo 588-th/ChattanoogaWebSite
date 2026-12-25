@@ -2,8 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import type { AddressInfo } from 'node:net';
 import {
   hashPassword,
@@ -20,6 +22,7 @@ import {
   parseAndValidateImageUpload,
   resolveConfinedUploadPath,
 } from './uploads.ts';
+import { renderHydratedIndexHtml } from './compression.ts';
 import { createClubDatabase } from './db.ts';
 import { createApiApp } from '../server.ts';
 import { DEFAULT_SITE_CONTENT, isValidMediaUrl } from '../src/data/cmsSchema.ts';
@@ -1507,6 +1510,87 @@ test('media library lists built-in & uploaded files with usage tracking and supp
     fs.rmSync(tempUploadsDir, { recursive: true, force: true });
   }
 });
+
+test('server compresses JSON with Brotli and Gzip and safely hydrates index.html with LCP preload & initial snapshot', async () => {
+  const db = createClubDatabase(':memory:');
+  const app = createApiApp(db, { adminPasswordEnv: '', sessionSecret: crypto.randomBytes(32) });
+  const server = await new Promise<ReturnType<typeof app.listen>>((resolve) => {
+    const s = app.listen(0, '127.0.0.1', () => resolve(s));
+  });
+  const port = (server.address() as AddressInfo).port;
+
+  const rawRequest = (
+    urlPath: string,
+    acceptEncoding: string,
+  ): Promise<{ status: number; headers: http.IncomingHttpHeaders; body: Buffer }> =>
+    new Promise((resolve, reject) => {
+      const req = http.request(
+        {
+          hostname: '127.0.0.1',
+          port,
+          path: urlPath,
+          method: 'GET',
+          headers: acceptEncoding ? { 'Accept-Encoding': acceptEncoding } : {},
+        },
+        (res) => {
+          const chunks: Buffer[] = [];
+          res.on('data', (c: Buffer) => chunks.push(c));
+          res.on('end', () =>
+            resolve({
+              status: res.statusCode ?? 0,
+              headers: res.headers,
+              body: Buffer.concat(chunks),
+            }),
+          );
+        },
+      );
+      req.on('error', reject);
+      req.end();
+    });
+
+  try {
+    const plainRes = await rawRequest('/api/content', '');
+    assert.equal(plainRes.status, 200);
+    assert.equal(plainRes.headers['content-encoding'], undefined);
+
+    const brRes = await rawRequest('/api/content', 'br, gzip');
+    assert.equal(brRes.status, 200);
+    assert.equal(brRes.headers['content-encoding'], 'br');
+    assert.match(String(brRes.headers['vary'] ?? ''), /Accept-Encoding/i);
+    assert.ok(brRes.body.length < plainRes.body.length / 2);
+    const brDecoded = zlib.brotliDecompressSync(brRes.body).toString('utf8');
+    assert.equal(brDecoded, plainRes.body.toString('utf8'));
+
+    const gzipRes = await rawRequest('/api/content', 'gzip');
+    assert.equal(gzipRes.status, 200);
+    assert.equal(gzipRes.headers['content-encoding'], 'gzip');
+    const gzipDecoded = zlib.gunzipSync(gzipRes.body).toString('utf8');
+    assert.equal(gzipDecoded, plainRes.body.toString('utf8'));
+
+    // Test hydrated HTML injection & XSS escaping
+    const template =
+      '<html><head><!--LCP_HERO_PRELOAD--><link rel="preload" as="image" href="/assets/old.jpg" /><!--/LCP_HERO_PRELOAD--></head><body><!--INITIAL_CONTENT--></body></html>';
+    const snapshot = {
+      ...DEFAULT_SITE_CONTENT,
+      siteConfig: {
+        ...DEFAULT_SITE_CONTENT.siteConfig,
+        heroImage: '/uploads/upload-abc12345-deadbeef.webp',
+        heroSubtitle: 'Тест </script><script>alert(1)</script>',
+      },
+    };
+    const rendered = renderHydratedIndexHtml(template, snapshot);
+    assert.match(
+      rendered,
+      /<link rel="preload" as="image" href="\/uploads\/upload-abc12345-deadbeef\.webp" fetchpriority="high" \/>/,
+    );
+    assert.ok(!rendered.includes('</script><script>alert(1)</script>'));
+    assert.ok(rendered.includes('id="__INITIAL_CONTENT__"'));
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    db.close();
+  }
+});
+
 
 
 

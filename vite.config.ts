@@ -2,13 +2,44 @@ import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import fs from 'fs';
 import path from 'path';
-import {defineConfig} from 'vite';
+import { defineConfig } from 'vite';
 
 export default defineConfig(() => {
   return {
     plugins: [
       react(),
       tailwindcss(),
+      // Inline the compiled stylesheet into dist/index.html so production pages have
+      // zero render-blocking CSS network round-trips (compressed HTML+CSS fits in ~14 KB).
+      {
+        name: 'inline-built-css',
+        apply: 'build',
+        closeBundle(error?: Error): void {
+          if (error) return;
+          const distDir = path.resolve(import.meta.dirname, 'dist');
+          const htmlPath = path.join(distDir, 'index.html');
+          if (!fs.existsSync(htmlPath)) return;
+
+          let html = fs.readFileSync(htmlPath, 'utf8');
+          const linkRe = /<link\s+rel="stylesheet"[^>]*href="(\/assets\/[^"]+\.css)"[^>]*>/g;
+          let changed = false;
+
+          html = html.replace(linkRe, (match, href: string) => {
+            const cssPath = path.resolve(distDir, href.replace(/^\/+/, ''));
+            if (!cssPath.startsWith(distDir + path.sep) || !fs.existsSync(cssPath)) {
+              return match;
+            }
+            const css = fs.readFileSync(cssPath, 'utf8');
+            fs.unlinkSync(cssPath);
+            changed = true;
+            return `<style>${css}</style>`;
+          });
+
+          if (changed) {
+            fs.writeFileSync(htmlPath, html, 'utf8');
+          }
+        },
+      },
       // Copies src/assets into dist/ so root-relative URLs like
       // "/src/assets/images/..." (e.g. generate_image output) still resolve
       // in production builds. Do not remove.
@@ -23,7 +54,7 @@ export default defineConfig(() => {
           const srcAssets = path.resolve(import.meta.dirname, 'src/assets');
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
-            fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
+            fs.cpSync(srcAssets, distAssets, { recursive: true, force: true });
           }
         },
       },

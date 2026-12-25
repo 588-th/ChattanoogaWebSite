@@ -1,9 +1,12 @@
-import { useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { ArrowRight, Check, CheckCircle2, Loader2, ShieldAlert } from 'lucide-react';
 import { useSiteContent } from '../../context/SiteContentContext';
-import { submitIntakeApplicationApi } from '../../services/apiService';
+import { submitIntakeApplicationApi } from '../../services/publicApi';
 import type { ApplicationPartnerMode } from '../../data/cmsSchema';
-import { PrivacyPolicyModal } from '../common/PrivacyPolicyModal';
+
+const PrivacyPolicyModal = lazy(() =>
+  import('../common/PrivacyPolicyModal').then((mod) => ({ default: mod.PrivacyPolicyModal })),
+);
 
 const UNDECIDED_DIRECTION = 'Пока не решил(а) — помогите выбрать';
 
@@ -398,7 +401,11 @@ export function SignupSection() {
         </div>
       </div>
 
-      <PrivacyPolicyModal open={policyOpen} onClose={() => setPolicyOpen(false)} />
+      {policyOpen && (
+        <Suspense fallback={null}>
+          <PrivacyPolicyModal open={policyOpen} onClose={() => setPolicyOpen(false)} />
+        </Suspense>
+      )}
     </section>
   );
 }

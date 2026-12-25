@@ -33,6 +33,10 @@ import {
   resolveConfinedWebpSiblingPath,
 } from './server/uploads.ts';
 import {
+  createCompressionMiddleware,
+  renderHydratedIndexHtml,
+} from './server/compression.ts';
+import {
   describeDirectionSave,
   describeEventSave,
   describeFaqSave,
@@ -192,6 +196,9 @@ export function createApiApp(db: ClubDatabase, options: ServerOptions = {}) {
     res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
     next();
   });
+
+  // Compress text, HTML, CSS, JS, JSON, and SVG with Brotli (br) or Gzip
+  app.use(createCompressionMiddleware());
 
   // Never cache auth or admin API responses in intermediate proxies or browser caches
   app.use(['/api/auth', '/api/admin'], (_req, res, next) => {
@@ -1698,6 +1705,11 @@ export class ErrorOverlay extends HTMLElement {}
     });
     app.use(vite.middlewares);
   } else if (fs.existsSync(distDir)) {
+    const distIndexPath = path.join(distDir, 'index.html');
+    const cachedIndexTemplate = fs.existsSync(distIndexPath)
+      ? fs.readFileSync(distIndexPath, 'utf8')
+      : null;
+
     app.use(
       express.static(distDir, {
         index: false,
@@ -1712,7 +1724,12 @@ export class ErrorOverlay extends HTMLElement {}
     );
     app.get(/^\/(?!api\/|uploads\/).*/, (_req, res) => {
       res.setHeader('Cache-Control', 'no-cache');
-      res.sendFile(path.join(distDir, 'index.html'));
+      if (cachedIndexTemplate) {
+        res.setHeader('Content-Type', 'text/html; charset=utf-8');
+        res.send(renderHydratedIndexHtml(cachedIndexTemplate, db.getFullContent()));
+        return;
+      }
+      res.sendFile(distIndexPath);
     });
   }
 
