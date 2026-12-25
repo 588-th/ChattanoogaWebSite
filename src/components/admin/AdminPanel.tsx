@@ -11,10 +11,10 @@ import {
   ShieldAlert,
   X,
 } from 'lucide-react';
-import { useSiteContent, type AdminTabKey } from '../context/SiteContentContext';
-import type { SiteSectionKey } from '../data/cmsSchema';
-import { ClubLogo } from './ClubLogo';
-import { DirectionsTab, GeneralTab, ScheduleTab } from './admin/AdminPrimaryTabs';
+import { useSiteContent, type AdminTabKey } from '../../context/SiteContentContext';
+import type { SiteSectionKey } from '../../data/cmsSchema';
+import { ClubLogo } from '../common/ClubLogo';
+import { DirectionsTab, GeneralTab, ScheduleTab } from './AdminPrimaryTabs';
 import {
   EventsTab,
   FaqTab,
@@ -22,12 +22,12 @@ import {
   SecurityTab,
   SocialsTab,
   VenuesTab,
-} from './admin/AdminSecondaryTabs';
-import { AnalyticsTab } from './admin/AdminAnalyticsTab';
-import { ApplicationsTab } from './admin/AdminApplicationsTab';
-import { MediaLibraryTab } from './admin/AdminMediaLibraryTab';
-import { AuditLogsTab, UsersTab } from './admin/AdminUsersAndAuditTabs';
-import { fieldClass, labelClass, type AdminFooterAction } from './admin/AdminSharedControls';
+} from './AdminSecondaryTabs';
+import { AnalyticsTab } from './AdminAnalyticsTab';
+import { ApplicationsTab } from './AdminApplicationsTab';
+import { MediaLibraryTab } from './AdminMediaLibraryTab';
+import { AuditLogsTab, UsersTab } from './AdminUsersAndAuditTabs';
+import { fieldClass, labelClass, type AdminFooterAction } from './AdminSharedControls';
 
 const ADMIN_TABS: Array<{
   key: AdminTabKey;

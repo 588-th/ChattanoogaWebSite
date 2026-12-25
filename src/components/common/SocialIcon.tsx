@@ -1,5 +1,5 @@
 import { Globe } from 'lucide-react';
-import type { SocialLinkRecord } from '../data/cmsSchema';
+import type { SocialLinkRecord } from '../../data/cmsSchema';
 
 interface SocialIconProps {
   social: Pick<SocialLinkRecord, 'id' | 'name' | 'shortLabel' | 'url'>;

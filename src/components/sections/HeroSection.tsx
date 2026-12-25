@@ -1,5 +1,5 @@
 import { ArrowDown } from 'lucide-react';
-import { useSiteContent } from '../context/SiteContentContext';
+import { useSiteContent } from '../../context/SiteContentContext';
 
 export function HeroSection() {
   const { content } = useSiteContent();

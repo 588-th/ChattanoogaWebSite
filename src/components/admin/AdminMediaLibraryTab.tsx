@@ -9,7 +9,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { useSiteContent } from '../../context/SiteContentContext';
-import type { MediaLibraryItem } from '../../data/apiService';
+import type { MediaLibraryItem } from '../../services/apiService';
 import {
   ConfirmDeleteButton,
   formatBytesShort,

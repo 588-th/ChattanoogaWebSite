@@ -1,5 +1,5 @@
 import { ArrowUpRight, MapPin } from 'lucide-react';
-import { useSiteContent } from '../context/SiteContentContext';
+import { useSiteContent } from '../../context/SiteContentContext';
 
 export function VenuesSection() {
   const { content } = useSiteContent();

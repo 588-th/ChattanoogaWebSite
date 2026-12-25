@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { ChevronLeft, ChevronRight, Maximize2, X } from 'lucide-react';
-import { getNextIndex, getPrevIndex } from '../data/clubData';
-import { useSiteContent } from '../context/SiteContentContext';
+import { getNextIndex, getPrevIndex } from '../../data/clubData';
+import { useSiteContent } from '../../context/SiteContentContext';
 
 export function GallerySection() {
   const { content } = useSiteContent();

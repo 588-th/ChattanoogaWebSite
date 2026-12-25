@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
-import { computeCarouselScrollTarget } from '../data/clubData';
-import { useSiteContent } from '../context/SiteContentContext';
+import { computeCarouselScrollTarget } from '../../data/clubData';
+import { useSiteContent } from '../../context/SiteContentContext';
 
 export function EventsCarousel() {
   const { content } = useSiteContent();

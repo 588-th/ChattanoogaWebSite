@@ -1,19 +1,19 @@
 import { lazy, Suspense } from 'react';
-import { ErrorBoundary } from './components/ErrorBoundary';
+import { ErrorBoundary } from './components/common/ErrorBoundary';
 import { SiteContentProvider, useSiteContent } from './context/SiteContentContext';
-import { Header } from './components/Header';
-import { HeroSection } from './components/HeroSection';
-import { DirectionsSection } from './components/DirectionsSection';
-import { ScheduleSection } from './components/ScheduleSection';
-import { VenuesSection } from './components/VenuesSection';
-import { EventsCarousel } from './components/EventsCarousel';
-import { GallerySection } from './components/GallerySection';
-import { FaqSection } from './components/FaqSection';
-import { SignupSection } from './components/SignupSection';
-import { FooterSection } from './components/FooterSection';
+import { Header } from './components/layout/Header';
+import { HeroSection } from './components/sections/HeroSection';
+import { DirectionsSection } from './components/sections/DirectionsSection';
+import { ScheduleSection } from './components/sections/ScheduleSection';
+import { VenuesSection } from './components/sections/VenuesSection';
+import { EventsCarousel } from './components/sections/EventsCarousel';
+import { GallerySection } from './components/sections/GallerySection';
+import { FaqSection } from './components/sections/FaqSection';
+import { SignupSection } from './components/sections/SignupSection';
+import { FooterSection } from './components/layout/FooterSection';
 
 const AdminPanel = lazy(() =>
-  import('./components/AdminPanel').then((mod) => ({ default: mod.AdminPanel })),
+  import('./components/admin/AdminPanel').then((mod) => ({ default: mod.AdminPanel })),
 );
 
 function PageContent() {

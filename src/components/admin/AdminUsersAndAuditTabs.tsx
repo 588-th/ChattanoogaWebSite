@@ -10,7 +10,7 @@ import {
   UserPlus,
 } from 'lucide-react';
 import { useSiteContent } from '../../context/SiteContentContext';
-import type { AuditLogEntry, PublicAdminUser } from '../../data/apiService';
+import type { AuditLogEntry, PublicAdminUser } from '../../services/apiService';
 import {
   ConfirmDeleteButton,
   fieldClass,

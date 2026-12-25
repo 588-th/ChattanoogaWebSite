@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { ChevronDown, ChevronUp } from 'lucide-react';
-import { toggleFaqItem } from '../data/clubData';
-import { useSiteContent } from '../context/SiteContentContext';
+import { toggleFaqItem } from '../../data/clubData';
+import { useSiteContent } from '../../context/SiteContentContext';
 
 export function FaqSection() {
   const { content } = useSiteContent();

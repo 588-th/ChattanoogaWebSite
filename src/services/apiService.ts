@@ -13,7 +13,7 @@ import type {
   SiteContentSnapshot,
   SocialLinkRecord,
   VenueRecord,
-} from './cmsSchema';
+} from '../data/cmsSchema';
 
 export interface AuthUserSummary {
   id: string;

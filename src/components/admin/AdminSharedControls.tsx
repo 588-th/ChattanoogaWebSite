@@ -12,7 +12,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { CLUB_MEDIA_PRESETS, type SiteConfigData, type SiteSectionKey } from '../../data/cmsSchema';
-import type { MediaLibraryItem } from '../../data/apiService';
+import type { MediaLibraryItem } from '../../services/apiService';
 import { useSiteContent } from '../../context/SiteContentContext';
 
 export interface AdminFooterAction {

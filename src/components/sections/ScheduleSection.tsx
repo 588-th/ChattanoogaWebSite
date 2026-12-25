@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
-import { SCHEDULE_HOURS, type DayKey } from '../data/clubData';
-import { buildScheduleGrid, type ScheduleSlotRecord, type ValidHour } from '../data/cmsSchema';
-import { useSiteContent } from '../context/SiteContentContext';
+import { SCHEDULE_HOURS, type DayKey } from '../../data/clubData';
+import { buildScheduleGrid, type ScheduleSlotRecord, type ValidHour } from '../../data/cmsSchema';
+import { useSiteContent } from '../../context/SiteContentContext';
 
 function formatSlotTimeRange(slot: ScheduleSlotRecord): string {
   if (slot.timeRange.trim()) return slot.timeRange.trim();

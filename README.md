@@ -1,20 +1,42 @@
-<div align="center">
-<img width="1200" height="475" alt="GHBanner" src="https://ai.google.dev/static/site-assets/images/share-ais-513315318.png" />
-</div>
+# Chattanooga Swing Dance Club — Пермь
 
-# Run and deploy your AI Studio app
+Официальный сайт танцевального клуба **Chattanooga Swing Dance Club** (Пермь) со встроенной админ-панелью, SQLite-хранилищем, медиатекой и приёмом заявок на новый набор.
 
-This contains everything you need to run your app locally.
+## Структура проекта
 
-View your app in AI Studio: https://ai.studio/apps/5f49779e-50bd-436a-8e91-fa216b53e8f5
+```text
+.
+├── index.html                  # HTML-точка входа и мета-теги
+├── server.ts                   # Express-сервер (API + раздача Vite/dist)
+├── server/                     # Серверная логика и тесты
+│   ├── auth.ts                 # Хеширование паролей и подписанные сессии
+│   ├── db.ts                   # SQLite-база данных и миграции
+│   ├── uploads.ts              # Валидация, сжатие (sharp) и хранилище медиа
+│   ├── auditDiff.ts            # Формирование описаний изменений для журнала
+│   └── server.test.ts          # Интеграционные тесты API
+├── public/
+│   └── assets/                 # Статические логотипы, иконки и фото клуба
+├── data/                       # Локальная БД SQLite и загруженные файлы (runtime)
+└── src/
+    ├── App.tsx                 # Композиция страниц и ленивая загрузка админки
+    ├── main.tsx                # Монтирование React-приложения
+    ├── index.css               # Глобальные стили и Tailwind CSS
+    ├── context/                # Контекст состояния сайта и авторизации
+    ├── services/               # Клиентские API-запросы (apiService.ts)
+    ├── data/                   # Схемы, валидация, дефолтные данные и тесты
+    └── components/
+        ├── layout/             # Шапка (Header) и подвал (FooterSection)
+        ├── sections/           # Основные разделы главной страницы
+        ├── common/             # Общие компоненты (логотип, иконки, модалка 152-ФЗ)
+        └── admin/              # Админ-панель и её вкладки
+```
 
-## Run Locally
+## Запуск и команды
 
-**Prerequisites:**  Node.js
-
-
-1. Install dependencies:
-   `npm install`
-2. Set the `GEMINI_API_KEY` in [.env.local](.env.local) to your Gemini API key
-3. Run the app:
-   `npm run dev`
+```bash
+npm install      # установка зависимостей
+npm run dev      # запуск в режиме разработки (http://localhost:3000)
+npm run build    # сборка фронтенда в dist/
+npm run lint     # проверка типов TypeScript
+npm test         # запуск автотестов сервера и данных
+```

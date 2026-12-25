@@ -1,9 +1,9 @@
 import { useState } from 'react';
 import { ArrowUpRight } from 'lucide-react';
-import { useSiteContent } from '../context/SiteContentContext';
-import type { SiteSectionKey } from '../data/cmsSchema';
-import { ClubLogo, isBuiltinVectorLogo } from './ClubLogo';
-import { PrivacyPolicyModal } from './PrivacyPolicyModal';
+import { useSiteContent } from '../../context/SiteContentContext';
+import type { SiteSectionKey } from '../../data/cmsSchema';
+import { ClubLogo, isBuiltinVectorLogo } from '../common/ClubLogo';
+import { PrivacyPolicyModal } from '../common/PrivacyPolicyModal';
 
 const FOOTER_LINKS: ReadonlyArray<{ key: SiteSectionKey; href: string; label: string }> = [
   { key: 'intake', href: '#intake', label: 'Танцы' },

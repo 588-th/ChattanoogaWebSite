@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { BarChart3, Globe, Monitor, RefreshCw, Smartphone } from 'lucide-react';
 import { useSiteContent } from '../../context/SiteContentContext';
-import type { AnalyticsDayPoint, AnalyticsSummary } from '../../data/apiService';
+import type { AnalyticsDayPoint, AnalyticsSummary } from '../../services/apiService';
 import { ConfirmDeleteButton, type AdminTabProps } from './AdminSharedControls';
 
 const PERIOD_OPTIONS = [

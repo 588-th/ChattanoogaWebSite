@@ -1,9 +1,9 @@
 import { useState } from 'react';
 import { ArrowUpRight, Menu, SlidersHorizontal, X } from 'lucide-react';
-import { useSiteContent } from '../context/SiteContentContext';
-import type { SiteSectionKey } from '../data/cmsSchema';
-import { ClubLogo } from './ClubLogo';
-import { SocialIcon } from './SocialIcon';
+import { useSiteContent } from '../../context/SiteContentContext';
+import type { SiteSectionKey } from '../../data/cmsSchema';
+import { ClubLogo } from '../common/ClubLogo';
+import { SocialIcon } from '../common/SocialIcon';
 
 const NAV_LINKS: ReadonlyArray<{ key: SiteSectionKey; href: string; label: string }> = [
   { key: 'intake', href: '#intake', label: 'Танцы' },

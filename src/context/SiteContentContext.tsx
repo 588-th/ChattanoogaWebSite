@@ -75,7 +75,7 @@ import {
   type PublicAdminUser,
   type SiteBackupPayload,
   type UploadMediaResult,
-} from '../data/apiService';
+} from '../services/apiService';
 
 export type AdminTabKey =
   | 'general'

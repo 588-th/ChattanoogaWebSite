@@ -1,6 +1,6 @@
 import { useEffect } from 'react';
 import { ShieldCheck, X } from 'lucide-react';
-import { useSiteContent } from '../context/SiteContentContext';
+import { useSiteContent } from '../../context/SiteContentContext';
 
 interface PrivacyPolicyModalProps {
   open: boolean;

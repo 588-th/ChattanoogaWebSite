@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ArrowRight, Check, CheckCircle2, Loader2, ShieldAlert } from 'lucide-react';
-import { useSiteContent } from '../context/SiteContentContext';
-import { submitIntakeApplicationApi } from '../data/apiService';
-import type { ApplicationPartnerMode } from '../data/cmsSchema';
-import { PrivacyPolicyModal } from './PrivacyPolicyModal';
+import { useSiteContent } from '../../context/SiteContentContext';
+import { submitIntakeApplicationApi } from '../../services/apiService';
+import type { ApplicationPartnerMode } from '../../data/cmsSchema';
+import { PrivacyPolicyModal } from '../common/PrivacyPolicyModal';
 
 const UNDECIDED_DIRECTION = 'Пока не решил(а) — помогите выбрать';
 
