@@ -1548,6 +1548,12 @@ test('server compresses JSON with Brotli and Gzip and safely hydrates index.html
       req.end();
     });
 
+  const tempStaticDir = fs.mkdtempSync(path.join(os.tmpdir(), 'chattanooga-static-test-'));
+  const bigJsContent = `/* bundle */\n${'export const x = "chattanooga-swing-dance-club";\n'.repeat(8000)}`;
+  fs.writeFileSync(path.join(tempStaticDir, 'bundle.js'), bigJsContent, 'utf8');
+  const expressMod = await import('express');
+  app.use('/static-test', expressMod.default.static(tempStaticDir));
+
   try {
     const plainRes = await rawRequest('/api/content', '');
     assert.equal(plainRes.status, 200);
@@ -1567,6 +1573,17 @@ test('server compresses JSON with Brotli and Gzip and safely hydrates index.html
     const gzipDecoded = zlib.gunzipSync(gzipRes.body).toString('utf8');
     assert.equal(gzipDecoded, plainRes.body.toString('utf8'));
 
+    // Regression: large (>350KB) streamed static JS files MUST complete without backpressure hang
+    const bigBrRes = await rawRequest('/static-test/bundle.js', 'br, gzip');
+    assert.equal(bigBrRes.status, 200);
+    assert.equal(bigBrRes.headers['content-encoding'], 'br');
+    assert.equal(zlib.brotliDecompressSync(bigBrRes.body).toString('utf8'), bigJsContent);
+
+    const bigGzipRes = await rawRequest('/static-test/bundle.js', 'gzip');
+    assert.equal(bigGzipRes.status, 200);
+    assert.equal(bigGzipRes.headers['content-encoding'], 'gzip');
+    assert.equal(zlib.gunzipSync(bigGzipRes.body).toString('utf8'), bigJsContent);
+
     // Test hydrated HTML injection & XSS escaping
     const template =
       '<html><head><!--LCP_HERO_PRELOAD--><link rel="preload" as="image" href="/assets/old.jpg" /><!--/LCP_HERO_PRELOAD--></head><body><!--INITIAL_CONTENT--></body></html>';
@@ -1581,13 +1598,14 @@ test('server compresses JSON with Brotli and Gzip and safely hydrates index.html
     const rendered = renderHydratedIndexHtml(template, snapshot);
     assert.match(
       rendered,
-      /<link rel="preload" as="image" href="\/uploads\/upload-abc12345-deadbeef\.webp" fetchpriority="high" \/>/,
+      /<link rel="preload" as="image" href="\/uploads\/upload-abc12345-deadbeef\.webp" referrerpolicy="no-referrer" fetchpriority="high" \/>/,
     );
     assert.ok(!rendered.includes('</script><script>alert(1)</script>'));
     assert.ok(rendered.includes('id="__INITIAL_CONTENT__"'));
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
     db.close();
+    fs.rmSync(tempStaticDir, { recursive: true, force: true });
   }
 });
 

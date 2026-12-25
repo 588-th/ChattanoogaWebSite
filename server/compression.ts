@@ -1,204 +1,23 @@
+import compression from 'compression';
 import zlib from 'node:zlib';
-import type { NextFunction, Request, Response } from 'express';
+import type { RequestHandler } from 'express';
 import { isValidMediaUrl, type SiteContentSnapshot } from '../src/data/cmsSchema.ts';
 
-const COMPRESSIBLE_CONTENT_TYPE_RE =
-  /^(?:text\/|application\/(?:javascript|json|manifest\+json|xml|xhtml\+xml)|image\/svg\+xml)/i;
-
-const MIN_COMPRESS_BYTES = 512;
-
-type CompressionEncoding = 'br' | 'gzip';
-
-function pickAcceptedEncoding(req: Request): CompressionEncoding | null {
-  if (req.method === 'HEAD') return null;
-  if (req.headers.range) return null;
-  const accept = String(req.headers['accept-encoding'] ?? '').toLowerCase();
-  if (!accept) return null;
-  if (/\bbr\b/.test(accept)) return 'br';
-  if (/\bgzip\b/.test(accept)) return 'gzip';
-  return null;
-}
-
-function appendVaryAcceptEncoding(res: Response): void {
-  const existing = res.getHeader('Vary');
-  if (!existing) {
-    res.setHeader('Vary', 'Accept-Encoding');
-    return;
-  }
-  const value = Array.isArray(existing) ? existing.join(', ') : String(existing);
-  if (!/\baccept-encoding\b/i.test(value)) {
-    res.setHeader('Vary', `${value}, Accept-Encoding`);
-  }
-}
-
-function shouldCompressResponse(res: Response, firstChunkBytes: number | null): boolean {
-  if (res.statusCode < 200 || res.statusCode >= 300 || res.statusCode === 204 || res.statusCode === 206) {
-    return false;
-  }
-  if (res.getHeader('Content-Encoding')) {
-    return false;
-  }
-  const contentType = String(res.getHeader('Content-Type') ?? '').trim();
-  if (!COMPRESSIBLE_CONTENT_TYPE_RE.test(contentType)) {
-    return false;
-  }
-  const contentLengthHeader = res.getHeader('Content-Length');
-  const declaredLength =
-    contentLengthHeader !== undefined ? Number(contentLengthHeader) : Number.NaN;
-  if (Number.isFinite(declaredLength) && declaredLength < MIN_COMPRESS_BYTES) {
-    return false;
-  }
-  if (!Number.isFinite(declaredLength) && firstChunkBytes !== null && firstChunkBytes < MIN_COMPRESS_BYTES) {
-    return false;
-  }
-  return true;
-}
-
 /**
- * Lightweight, zero-dependency Brotli/Gzip Express middleware using Node's built-in node:zlib.
- * Works seamlessly for res.send, res.json, res.sendFile, and express.static.
+ * Production HTTP compression middleware (Brotli + Gzip) backed by the battle-tested
+ * Express `compression` package so streamed static files (`express.static` / `sendFile`)
+ * and JSON/HTML responses handle backpressure, ETag, Range, and HEAD cleanly.
  */
-export function createCompressionMiddleware() {
-  return function compressionMiddleware(req: Request, res: Response, next: NextFunction): void {
-    const encoding = pickAcceptedEncoding(req);
-    if (!encoding) {
-      next();
-      return;
-    }
-
-    const origWrite = res.write.bind(res);
-    const origEnd = res.end.bind(res);
-    const origOn = res.on.bind(res);
-
-    let decided = false;
-    let stream: zlib.BrotliCompress | zlib.Gzip | null = null;
-    let ended = false;
-
-    const initStream = (isFinalSingleChunk: boolean, chunkSize: number | null) => {
-      if (decided) return;
-      decided = true;
-
-      // Always add Vary: Accept-Encoding on compressible content types
-      const ct = String(res.getHeader('Content-Type') ?? '');
-      if (COMPRESSIBLE_CONTENT_TYPE_RE.test(ct)) {
-        appendVaryAcceptEncoding(res);
-      }
-
-      if (!shouldCompressResponse(res, isFinalSingleChunk ? chunkSize : null)) {
-        return;
-      }
-
-      res.removeHeader('Content-Length');
-      res.setHeader('Content-Encoding', encoding);
-
-      stream =
-        encoding === 'br'
-          ? zlib.createBrotliCompress({
-              params: {
-                [zlib.constants.BROTLI_PARAM_QUALITY]: 4,
-              },
-            })
-          : zlib.createGzip({ level: 6 });
-
-      stream.on('data', (compressedChunk: Buffer) => {
-        if (!origWrite(compressedChunk)) {
-          stream?.pause();
-        }
-      });
-
-      stream.on('end', () => {
-        if (!ended) {
-          ended = true;
-          origEnd();
-        }
-      });
-
-      stream.on('error', () => {
-        if (!ended) {
-          ended = true;
-          origEnd();
-        }
-      });
-
-      origOn('drain', () => {
-        stream?.resume();
-      });
-    };
-
-    const toBuffer = (chunk: unknown, enc?: BufferEncoding): Buffer | null => {
-      if (chunk === undefined || chunk === null) return null;
-      if (Buffer.isBuffer(chunk)) return chunk;
-      if (typeof chunk === 'string') return Buffer.from(chunk, enc ?? 'utf8');
-      if (chunk instanceof Uint8Array) return Buffer.from(chunk);
-      return Buffer.from(String(chunk), 'utf8');
-    };
-
-    res.write = ((
-      chunk: unknown,
-      encodingOrCb?: BufferEncoding | ((error: Error | null | undefined) => void),
-      cb?: (error: Error | null | undefined) => void,
-    ): boolean => {
-      const enc = typeof encodingOrCb === 'string' ? encodingOrCb : undefined;
-      const callback = typeof encodingOrCb === 'function' ? encodingOrCb : cb;
-      const buf = toBuffer(chunk, enc);
-
-      initStream(false, buf ? buf.length : null);
-
-      if (stream) {
-        if (!buf || buf.length === 0) {
-          callback?.(null);
-          return true;
-        }
-        return stream.write(buf, callback ?? undefined);
-      }
-
-      if (enc) {
-        return origWrite(chunk as string, enc, callback);
-      }
-      return origWrite(chunk as Buffer, callback);
-    }) as Response['write'];
-
-    res.end = ((
-      chunkOrCb?: unknown,
-      encodingOrCb?: BufferEncoding | (() => void),
-      cb?: () => void,
-    ): Response => {
-      const hasChunk = typeof chunkOrCb !== 'function' && chunkOrCb !== undefined;
-      const enc = typeof encodingOrCb === 'string' ? encodingOrCb : undefined;
-      const callback =
-        typeof chunkOrCb === 'function'
-          ? (chunkOrCb as () => void)
-          : typeof encodingOrCb === 'function'
-            ? encodingOrCb
-            : cb;
-
-      const buf = hasChunk ? toBuffer(chunkOrCb, enc) : null;
-      initStream(true, buf ? buf.length : 0);
-
-      if (stream) {
-        if (callback) {
-          res.once('finish', callback);
-        }
-        if (buf && buf.length > 0) {
-          stream.end(buf);
-        } else {
-          stream.end();
-        }
-        return res;
-      }
-
-      ended = true;
-      if (!hasChunk) {
-        return origEnd(callback);
-      }
-      if (enc) {
-        return origEnd(chunkOrCb as string, enc, callback);
-      }
-      return origEnd(chunkOrCb as Buffer, callback);
-    }) as Response['end'];
-
-    next();
-  };
+export function createCompressionMiddleware(): RequestHandler {
+  return compression({
+    threshold: 512,
+    level: 6,
+    brotli: {
+      params: {
+        [zlib.constants.BROTLI_PARAM_QUALITY]: 4,
+      },
+    },
+  });
 }
 
 function escapeHtmlAttr(value: string): string {
@@ -231,7 +50,7 @@ export function renderHydratedIndexHtml(
 
   const heroImage = (snapshot.siteConfig.heroImage ?? '').trim();
   if (isValidMediaUrl(heroImage)) {
-    const preloadTag = `<link rel="preload" as="image" href="${escapeHtmlAttr(heroImage)}" fetchpriority="high" />`;
+    const preloadTag = `<link rel="preload" as="image" href="${escapeHtmlAttr(heroImage)}" referrerpolicy="no-referrer" fetchpriority="high" />`;
     html = html.replace(
       /<!--LCP_HERO_PRELOAD-->[\s\S]*?<!--\/LCP_HERO_PRELOAD-->/,
       preloadTag,
