@@ -737,3 +737,127 @@ test('hiddenSections validation/persistence and detailed audit log diffs cover s
   }
 });
 
+test('built-in visitor analytics counts visits, deduplicates uniques, filters bots, sanitizes referrers, and enforces admin/owner permissions', async () => {
+  const db = createClubDatabase(':memory:');
+  const app = createApiApp(db, { sessionSecret: crypto.randomBytes(32) });
+  const server = await new Promise<ReturnType<typeof app.listen>>((resolve) => {
+    const srv = app.listen(0, '127.0.0.1', () => resolve(srv));
+  });
+
+  try {
+    const port = (server.address() as AddressInfo).port;
+    const baseUrl = `http://127.0.0.1:${port}`;
+
+    // Unauthenticated analytics access must fail
+    const unauthRes = await fetch(`${baseUrl}/api/admin/analytics`);
+    assert.equal(unauthRes.status, 401);
+
+    // Setup owner & create regular admin
+    const ownerRes = await fetch(`${baseUrl}/api/auth/setup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'owner', displayName: 'Владелец', password: 'owner-pass-123' }),
+    });
+    const owner = await ownerRes.json();
+
+    await fetch(`${baseUrl}/api/admin/users`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${owner.token}` },
+      body: JSON.stringify({ username: 'editor', displayName: 'Редактор', password: 'editor-pass-123' }),
+    });
+    const editorLoginRes = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'editor', password: 'editor-pass-123' }),
+    });
+    const editor = await editorLoginRes.json();
+
+    // 1. Bot user-agent is ignored
+    const botRes = await fetch(`${baseUrl}/api/analytics/visit`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'User-Agent': 'Googlebot/2.1' },
+      body: JSON.stringify({ referrer: 'https://google.com/' }),
+    });
+    assert.equal(botRes.status, 204);
+
+    // 2. Authenticated admin visit is ignored
+    const adminVisitRes = await fetch(`${baseUrl}/api/analytics/visit`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/130.0',
+        Authorization: `Bearer ${owner.token}`,
+      },
+      body: JSON.stringify({ referrer: 'https://vk.com/chattanooga' }),
+    });
+    assert.equal(adminVisitRes.status, 204);
+
+    // 3. Same desktop visitor hits twice (from vk.com and malicious javascript: referrer) -> 2 views, 1 unique
+    const desktopUa = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130.0';
+    await fetch(`${baseUrl}/api/analytics/visit`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'User-Agent': desktopUa },
+      body: JSON.stringify({ referrer: 'https://vk.com/chattanooga_perm' }),
+    });
+    await fetch(`${baseUrl}/api/analytics/visit`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'User-Agent': desktopUa },
+      body: JSON.stringify({ referrer: 'javascript:alert(1)' }),
+    });
+
+    // 4. Mobile visitor from Telegram -> +1 view, +1 unique
+    await fetch(`${baseUrl}/api/analytics/visit`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Mobile/15E148',
+      },
+      body: JSON.stringify({ referrer: 'https://t.me/chattanooga_perm' }),
+    });
+
+    // Regular admin can read analytics
+    const statsRes = await fetch(`${baseUrl}/api/admin/analytics?days=7`, {
+      headers: { Authorization: `Bearer ${editor.token}` },
+    });
+    assert.equal(statsRes.status, 200);
+    const stats = await statsRes.json();
+    assert.equal(stats.daysWindow, 7);
+    assert.equal(stats.daily.length, 7);
+    assert.equal(stats.today.views, 3);
+    assert.equal(stats.today.uniqueVisitors, 2);
+    assert.equal(stats.devices.desktopViews, 2);
+    assert.equal(stats.devices.mobileViews, 1);
+    assert.ok(stats.topSources.some((s: { source: string; views: number }) => s.source === 'ВКонтакте (vk.com)' && s.views === 1));
+    assert.ok(stats.topSources.some((s: { source: string; views: number }) => s.source === 'Telegram' && s.views === 1));
+    assert.ok(stats.topSources.some((s: { source: string; views: number }) => s.source === 'Прямой заход' && s.views === 1));
+    assert.equal(JSON.stringify(stats).includes('javascript:'), false);
+
+    // Regular admin cannot reset analytics
+    const forbiddenReset = await fetch(`${baseUrl}/api/admin/analytics`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${editor.token}` },
+    });
+    assert.equal(forbiddenReset.status, 403);
+
+    // Owner can reset analytics & audit log records it
+    const resetRes = await fetch(`${baseUrl}/api/admin/analytics`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${owner.token}` },
+    });
+    assert.equal(resetRes.status, 200);
+    const afterReset = await resetRes.json();
+    assert.equal(afterReset.allTime.views, 0);
+    assert.equal(afterReset.today.uniqueVisitors, 0);
+
+    const logsRes = await fetch(`${baseUrl}/api/admin/audit-logs?section=${encodeURIComponent('Статистика')}`, {
+      headers: { Authorization: `Bearer ${owner.token}` },
+    });
+    const { logs } = await logsRes.json();
+    assert.ok(logs.some((l: { action: string }) => l.action === 'analytics.reset'));
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    db.close();
+  }
+});
+
+

@@ -36,13 +36,16 @@ import {
   deleteVenueApi,
   downloadBackupApi,
   fetchAdminUsersApi,
+  fetchAnalyticsApi,
   fetchAuditLogsApi,
   fetchAuthStatus,
   fetchSiteContent,
   loginAdmin,
   logoutAdmin,
+  recordPageVisitApi,
   reorderCollectionApi,
   resetAdminUserPasswordApi,
+  resetAnalyticsApi,
   resetDefaultsApi,
   restoreBackupApi,
   saveClubEventApi,
@@ -56,6 +59,7 @@ import {
   saveVenueApi,
   setupOwnerAccount,
   uploadMediaApi,
+  type AnalyticsSummary,
   type AuditLogEntry,
   type AuthStatusResponse,
   type AuthUserSummary,
@@ -72,6 +76,7 @@ export type AdminTabKey =
   | 'events'
   | 'gallery'
   | 'faq'
+  | 'stats'
   | 'users'
   | 'audit'
   | 'security';
@@ -108,6 +113,8 @@ interface SiteContentContextValue {
   deleteAdminUser: (id: string) => Promise<PublicAdminUser[]>;
   resetAdminUserPassword: (id: string, newPassword: string) => Promise<void>;
   listAuditLogs: (options?: { limit?: number; username?: string }) => Promise<AuditLogEntry[]>;
+  fetchAnalytics: (days?: number) => Promise<AnalyticsSummary>;
+  resetAnalytics: () => Promise<AnalyticsSummary>;
   refreshContent: () => Promise<void>;
   resetDefaults: () => Promise<void>;
   updateSiteConfig: (config: SiteConfigData) => Promise<void>;
@@ -183,10 +190,19 @@ export function SiteContentProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
+  const visitRecordedRef = useRef(false);
+
   useEffect(() => {
     void refreshContent();
     void refreshAuthStatus();
   }, [refreshContent, refreshAuthStatus]);
+
+  useEffect(() => {
+    if (visitRecordedRef.current) return;
+    if (isAdminRoute()) return;
+    visitRecordedRef.current = true;
+    recordPageVisitApi(typeof document !== 'undefined' ? document.referrer : '');
+  }, []);
 
   useEffect(() => {
     const syncRoute = () => {
@@ -328,6 +344,19 @@ export function SiteContentProvider({ children }: { children: ReactNode }) {
     },
     [requireToken],
   );
+
+  const fetchAnalytics = useCallback(
+    async (days = 30): Promise<AnalyticsSummary> => {
+      const token = requireToken();
+      return fetchAnalyticsApi(token, days);
+    },
+    [requireToken],
+  );
+
+  const resetAnalytics = useCallback(async (): Promise<AnalyticsSummary> => {
+    const token = requireToken();
+    return resetAnalyticsApi(token);
+  }, [requireToken]);
 
   const resetDefaults = useCallback(async () => {
     const token = requireToken();
@@ -543,6 +572,8 @@ export function SiteContentProvider({ children }: { children: ReactNode }) {
       deleteAdminUser,
       resetAdminUserPassword,
       listAuditLogs,
+      fetchAnalytics,
+      resetAnalytics,
       refreshContent,
       resetDefaults,
       updateSiteConfig,
@@ -588,6 +619,8 @@ export function SiteContentProvider({ children }: { children: ReactNode }) {
       deleteAdminUser,
       resetAdminUserPassword,
       listAuditLogs,
+      fetchAnalytics,
+      resetAnalytics,
       refreshContent,
       resetDefaults,
       updateSiteConfig,

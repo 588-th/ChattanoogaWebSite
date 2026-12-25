@@ -22,6 +22,7 @@ import {
   SocialsTab,
   VenuesTab,
 } from './admin/AdminSecondaryTabs';
+import { AnalyticsTab } from './admin/AdminAnalyticsTab';
 import { AuditLogsTab, UsersTab } from './admin/AdminUsersAndAuditTabs';
 import { fieldClass, labelClass, type AdminFooterAction } from './admin/AdminSharedControls';
 
@@ -39,6 +40,7 @@ const ADMIN_TABS: Array<{
   { key: 'events', label: 'Вечеринки', sectionKey: 'events' },
   { key: 'gallery', label: 'Галерея', sectionKey: 'gallery' },
   { key: 'faq', label: 'Вопросы', sectionKey: 'faq' },
+  { key: 'stats', label: 'Статистика' },
   { key: 'users', label: 'Пользователи', ownerOnly: true },
   { key: 'audit', label: 'Журнал' },
   { key: 'security', label: 'Доступ и БД' },
@@ -531,6 +533,12 @@ export function AdminPanel() {
               )}
               {activeAdminTab === 'faq' && (
                 <FaqTab onStatus={handleStatus} onFooterActionChange={handleFooterActionChange} />
+              )}
+              {activeAdminTab === 'stats' && (
+                <AnalyticsTab
+                  onStatus={handleStatus}
+                  onFooterActionChange={handleFooterActionChange}
+                />
               )}
               {activeAdminTab === 'users' && isOwner && (
                 <UsersTab onStatus={handleStatus} onFooterActionChange={handleFooterActionChange} />

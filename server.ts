@@ -108,6 +108,55 @@ interface RateLimitBucket {
 
 const LOGIN_WINDOW_MS = 15 * 60 * 1000;
 const LOGIN_MAX_ATTEMPTS = 20;
+const VISIT_WINDOW_MS = 15 * 60 * 1000;
+const VISIT_MAX_PER_WINDOW = 60;
+const MAX_RATE_BUCKETS = 5000;
+
+const BOT_UA_RE =
+  /bot|crawler|spider|slurp|bingpreview|mediapartners|facebookexternalhit|telegrambot|whatsapp|vkshare|lighthouse|headlesschrome|phantomjs|puppeteer|playwright|curl\/|wget\/|python-requests|go-http-client|uptime|monitor/i;
+const MOBILE_UA_RE = /android|iphone|ipad|ipod|mobile|iemobile|opera mini/i;
+const SAFE_HOST_RE = /^[a-z0-9.-]{1,120}$/i;
+
+function getPermTodayDay(): string {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Yekaterinburg',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date());
+}
+
+function normalizeReferrerSource(rawReferrer: unknown, requestHost: string): string {
+  if (typeof rawReferrer !== 'string') return 'Прямой заход';
+  const trimmed = rawReferrer.trim();
+  if (!trimmed || trimmed.length > 512) return 'Прямой заход';
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return 'Прямой заход';
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return 'Прямой заход';
+  }
+  const host = parsed.hostname.toLowerCase().replace(/^www\./, '');
+  if (!host || !SAFE_HOST_RE.test(host)) return 'Прямой заход';
+
+  const ownHost = requestHost.toLowerCase().split(':')[0].replace(/^www\./, '');
+  if (host === ownHost || host === 'localhost' || host === '127.0.0.1') {
+    return 'Прямой заход';
+  }
+  if (host === 'vk.com' || host === 'm.vk.com' || host === 'vk.ru') return 'ВКонтакте (vk.com)';
+  if (host === 't.me' || host === 'telegram.org' || host === 'web.telegram.org') return 'Telegram';
+  if (host === 'ya.ru' || host === 'yandex.ru' || host === 'm.yandex.ru' || host === 'yandex.com') {
+    return 'Яндекс';
+  }
+  if (/^(?:[a-z]+\.)?google\.[a-z.]+$/.test(host)) return 'Google';
+  if (host === '2gis.ru' || host === '2gis.com') return '2ГИС';
+  if (host === 'instagram.com' || host === 'l.instagram.com') return 'Instagram';
+  if (host === 'youtube.com' || host === 'm.youtube.com' || host === 'youtu.be') return 'YouTube';
+  return host.slice(0, 64);
+}
 
 export function createApiApp(db: ClubDatabase, options: ServerOptions = {}) {
   const app = express();
@@ -133,15 +182,33 @@ export function createApiApp(db: ClubDatabase, options: ServerOptions = {}) {
 
   const revokedJtis = new Set<string>();
   const loginAttempts = new Map<string, RateLimitBucket>();
+  const visitAttempts = new Map<string, RateLimitBucket>();
+  const analyticsSalt = db.getAnalyticsSalt();
 
   function checkRateLimit(ip: string): boolean {
     const now = Date.now();
     const bucket = loginAttempts.get(ip);
     if (!bucket || bucket.resetAt <= now) {
+      if (loginAttempts.size >= MAX_RATE_BUCKETS) loginAttempts.clear();
       loginAttempts.set(ip, { count: 1, resetAt: now + LOGIN_WINDOW_MS });
       return true;
     }
     if (bucket.count >= LOGIN_MAX_ATTEMPTS) {
+      return false;
+    }
+    bucket.count += 1;
+    return true;
+  }
+
+  function checkVisitRateLimit(ip: string): boolean {
+    const now = Date.now();
+    const bucket = visitAttempts.get(ip);
+    if (!bucket || bucket.resetAt <= now) {
+      if (visitAttempts.size >= MAX_RATE_BUCKETS) visitAttempts.clear();
+      visitAttempts.set(ip, { count: 1, resetAt: now + VISIT_WINDOW_MS });
+      return true;
+    }
+    if (bucket.count >= VISIT_MAX_PER_WINDOW) {
       return false;
     }
     bucket.count += 1;
@@ -256,13 +323,56 @@ export function createApiApp(db: ClubDatabase, options: ServerOptions = {}) {
     });
   }
 
-  // ── Public content & safe local uploads serving ───────────────────────────
+  // ── Public content, lightweight visit counter & safe local uploads ────────
   app.get('/api/content', (_req, res) => {
     try {
       res.json(db.getFullContent());
     } catch {
       res.status(500).json({ error: 'Не удалось загрузить данные сайта из базы данных.' });
     }
+  });
+
+  app.post('/api/analytics/visit', (req, res) => {
+    const ua = String(req.headers['user-agent'] ?? '').slice(0, 300);
+    if (!ua || BOT_UA_RE.test(ua)) {
+      res.status(204).end();
+      return;
+    }
+    // Skip visits made by authenticated admins
+    const token = extractBearerToken(req);
+    if (token && resolveActorFromToken(token)) {
+      res.status(204).end();
+      return;
+    }
+
+    const clientIp = req.ip || 'unknown';
+    if (!checkVisitRateLimit(clientIp)) {
+      res.status(204).end();
+      return;
+    }
+
+    const day = getPermTodayDay();
+    const visitorHash = crypto
+      .createHmac('sha256', analyticsSalt)
+      .update(`${day}|${clientIp}|${ua}`)
+      .digest('hex')
+      .slice(0, 24);
+    const isMobile = MOBILE_UA_RE.test(ua);
+    const rawReferrer =
+      typeof req.body?.referrer === 'string'
+        ? req.body.referrer
+        : typeof req.headers.referer === 'string'
+          ? req.headers.referer
+          : '';
+    const requestHost = String(req.headers['x-forwarded-host'] ?? req.headers.host ?? '');
+    const source = normalizeReferrerSource(rawReferrer, requestHost);
+
+    try {
+      db.recordPageVisit({ day, visitorHash, isMobile, source });
+    } catch {
+      // Never break page rendering on analytics write errors
+    }
+    res.status(204).end();
   });
 
   app.get('/uploads/:filename', (req, res) => {
@@ -701,6 +811,25 @@ export function createApiApp(db: ClubDatabase, options: ServerOptions = {}) {
       section: requestedSection || undefined,
     });
     res.json({ logs });
+  });
+
+  // ── Site visit analytics (admins can view; only owner can reset) ──────────
+  app.get('/api/admin/analytics', requireAdmin, (req, res) => {
+    const rawDays = Number(req.query.days ?? 30);
+    const days = Number.isFinite(rawDays) ? rawDays : 30;
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(db.getAnalyticsSummary(days));
+  });
+
+  app.delete('/api/admin/analytics', requireOwner, (_req, res) => {
+    db.resetAnalytics();
+    logActorAction(
+      res,
+      'analytics.reset',
+      'Статистика',
+      'Сброшена статистика посещений сайта',
+    );
+    res.json(db.getAnalyticsSummary(30));
   });
 
   // ── Owner-only JSON backup & restore (content only; never password hashes) ─
@@ -1145,12 +1274,66 @@ async function startServer() {
   const distDir = path.resolve(rootDir, 'dist');
 
   if (!isProd) {
+    if (hmrDisabled) {
+      const noWsViteClient = `
+const sheetsMap = new Map();
+export function updateStyle(id, content) {
+  let style = sheetsMap.get(id);
+  if (!style) {
+    style = document.createElement('style');
+    style.setAttribute('type', 'text/css');
+    style.setAttribute('data-vite-dev-id', id);
+    style.textContent = content;
+    document.head.appendChild(style);
+    sheetsMap.set(id, style);
+  } else if (style.textContent !== content) {
+    style.textContent = content;
+  }
+}
+export function removeStyle(id) {
+  const style = sheetsMap.get(id);
+  if (style) {
+    style.remove();
+    sheetsMap.delete(id);
+  }
+}
+export function createHotContext() {
+  return {
+    data: {},
+    accept() {},
+    acceptExports() {},
+    dispose() {},
+    prune() {},
+    decline() {},
+    invalidate() {},
+    on() {},
+    off() {},
+    send() {},
+  };
+}
+export function injectQuery(url, queryToInject) {
+  if (url[0] !== '.' && url[0] !== '/') return url;
+  const pathname = url.replace(/[?#].*$/, '');
+  const { search, hash } = new URL(url, 'http://vite.dev');
+  return \`\${pathname}?\${queryToInject}\${search ? '&' + search.slice(1) : ''}\${hash || ''}\`;
+}
+export class ErrorOverlay extends HTMLElement {}
+`;
+      app.get('/@vite/client', (_req, res) => {
+        res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-cache');
+        res.send(noWsViteClient);
+      });
+    }
+
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       root: rootDir,
       server: {
         middlewareMode: true,
-        hmr: { server: httpServer },
+        allowedHosts: true,
+        hmr: !hmrDisabled,
+        ws: hmrDisabled ? false : { server: httpServer },
         watch: hmrDisabled ? null : {},
       },
       appType: 'spa',

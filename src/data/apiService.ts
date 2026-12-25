@@ -65,6 +65,30 @@ export interface SiteBackupPayload {
   content: SiteContentSnapshot;
 }
 
+export interface AnalyticsDayPoint {
+  day: string;
+  views: number;
+  uniqueVisitors: number;
+  mobileViews: number;
+  desktopViews: number;
+}
+
+export interface AnalyticsSourceItem {
+  source: string;
+  views: number;
+}
+
+export interface AnalyticsSummary {
+  daysWindow: number;
+  today: { views: number; uniqueVisitors: number };
+  last7Days: { views: number; uniqueVisitors: number };
+  last30Days: { views: number; uniqueVisitors: number };
+  allTime: { views: number; uniqueVisitors: number; firstDay: string | null };
+  devices: { mobileViews: number; desktopViews: number };
+  daily: AnalyticsDayPoint[];
+  topSources: AnalyticsSourceItem[];
+}
+
 async function apiRequest<T>(
   url: string,
   options: {
@@ -199,6 +223,30 @@ export function fetchAuditLogsApi(
   if (options?.section) params.set('section', options.section);
   const qs = params.toString();
   return apiRequest<{ logs: AuditLogEntry[] }>(`/api/admin/audit-logs${qs ? `?${qs}` : ''}`, {
+    token,
+  });
+}
+
+export function recordPageVisitApi(referrer: string): void {
+  const payload = JSON.stringify({ referrer });
+  void fetch('/api/analytics/visit', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: payload,
+    keepalive: true,
+  }).catch(() => {
+    // Ignore background analytics network errors
+  });
+}
+
+export function fetchAnalyticsApi(token: string, days = 30): Promise<AnalyticsSummary> {
+  const params = new URLSearchParams({ days: String(days) });
+  return apiRequest<AnalyticsSummary>(`/api/admin/analytics?${params.toString()}`, { token });
+}
+
+export function resetAnalyticsApi(token: string): Promise<AnalyticsSummary> {
+  return apiRequest<AnalyticsSummary>('/api/admin/analytics', {
+    method: 'DELETE',
     token,
   });
 }

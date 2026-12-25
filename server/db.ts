@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import Database from 'better-sqlite3';
@@ -62,6 +63,30 @@ export interface AuditLogEntry {
   summary: string;
 }
 
+export interface AnalyticsDayPoint {
+  day: string;
+  views: number;
+  uniqueVisitors: number;
+  mobileViews: number;
+  desktopViews: number;
+}
+
+export interface AnalyticsSourceItem {
+  source: string;
+  views: number;
+}
+
+export interface AnalyticsSummary {
+  daysWindow: number;
+  today: { views: number; uniqueVisitors: number };
+  last7Days: { views: number; uniqueVisitors: number };
+  last30Days: { views: number; uniqueVisitors: number };
+  allTime: { views: number; uniqueVisitors: number; firstDay: string | null };
+  devices: { mobileViews: number; desktopViews: number };
+  daily: AnalyticsDayPoint[];
+  topSources: AnalyticsSourceItem[];
+}
+
 export interface ClubDatabase {
   getFullContent(): SiteContentSnapshot;
   saveSiteConfig(config: SiteConfigData): void;
@@ -114,6 +139,15 @@ export interface ClubDatabase {
     summary: string;
   }): void;
   listAuditLogs(options?: { limit?: number; actorUsername?: string; section?: string }): AuditLogEntry[];
+  getAnalyticsSalt(): string;
+  recordPageVisit(input: {
+    day: string;
+    visitorHash: string;
+    isMobile: boolean;
+    source: string;
+  }): void;
+  getAnalyticsSummary(days?: number, todayDay?: string): AnalyticsSummary;
+  resetAnalytics(): void;
   close(): void;
 }
 
@@ -290,6 +324,32 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
 
     CREATE INDEX IF NOT EXISTS idx_audit_logs_created_at ON audit_logs (created_at DESC, id DESC);
     CREATE INDEX IF NOT EXISTS idx_audit_logs_actor ON audit_logs (actor_username, id DESC);
+
+    CREATE TABLE IF NOT EXISTS visit_meta (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS visit_daily_stats (
+      day TEXT PRIMARY KEY,
+      views INTEGER NOT NULL DEFAULT 0,
+      unique_visitors INTEGER NOT NULL DEFAULT 0,
+      mobile_views INTEGER NOT NULL DEFAULT 0,
+      desktop_views INTEGER NOT NULL DEFAULT 0
+    );
+
+    CREATE TABLE IF NOT EXISTS visit_daily_visitors (
+      day TEXT NOT NULL,
+      visitor_hash TEXT NOT NULL,
+      PRIMARY KEY (day, visitor_hash)
+    );
+
+    CREATE TABLE IF NOT EXISTS visit_daily_referrers (
+      day TEXT NOT NULL,
+      source TEXT NOT NULL,
+      views INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (day, source)
+    );
   `);
 
   // Idempotent schema migrations for pre-existing local SQLite databases
@@ -1175,6 +1235,196 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
         targetId: String(r.target_id ?? ''),
         summary: String(r.summary),
       }));
+    },
+
+    getAnalyticsSalt(): string {
+      const existing = db
+        .prepare(`SELECT value FROM visit_meta WHERE key = 'visitor_salt'`)
+        .get() as { value: string } | undefined;
+      if (existing?.value) return existing.value;
+      const fresh = crypto.randomBytes(32).toString('hex');
+      db.prepare(`INSERT OR IGNORE INTO visit_meta (key, value) VALUES ('visitor_salt', ?)`).run(
+        fresh,
+      );
+      const saved = db
+        .prepare(`SELECT value FROM visit_meta WHERE key = 'visitor_salt'`)
+        .get() as { value: string } | undefined;
+      return saved?.value ?? fresh;
+    },
+
+    recordPageVisit(input: {
+      day: string;
+      visitorHash: string;
+      isMobile: boolean;
+      source: string;
+    }): void {
+      const recordTx = db.transaction(() => {
+        const visitorInsert = db
+          .prepare(`INSERT OR IGNORE INTO visit_daily_visitors (day, visitor_hash) VALUES (?, ?)`)
+          .run(input.day, input.visitorHash);
+        const isNewUnique = visitorInsert.changes === 1 ? 1 : 0;
+        const mobileDelta = input.isMobile ? 1 : 0;
+        const desktopDelta = input.isMobile ? 0 : 1;
+
+        db.prepare(
+          `INSERT INTO visit_daily_stats (day, views, unique_visitors, mobile_views, desktop_views)
+           VALUES (?, 1, ?, ?, ?)
+           ON CONFLICT(day) DO UPDATE SET
+             views = views + 1,
+             unique_visitors = unique_visitors + excluded.unique_visitors,
+             mobile_views = mobile_views + excluded.mobile_views,
+             desktop_views = desktop_views + excluded.desktop_views`,
+        ).run(input.day, isNewUnique, mobileDelta, desktopDelta);
+
+        const sourceCountRow = db
+          .prepare(`SELECT COUNT(*) as cnt FROM visit_daily_referrers WHERE day = ?`)
+          .get(input.day) as { cnt: number };
+        const existingSource = db
+          .prepare(`SELECT 1 FROM visit_daily_referrers WHERE day = ? AND source = ?`)
+          .get(input.day, input.source);
+        const normalizedSource =
+          existingSource || sourceCountRow.cnt < 50 ? input.source : 'Другие источники';
+
+        db.prepare(
+          `INSERT INTO visit_daily_referrers (day, source, views)
+           VALUES (?, ?, 1)
+           ON CONFLICT(day, source) DO UPDATE SET views = views + 1`,
+        ).run(input.day, normalizedSource);
+
+        // Keep daily visitor hash table compact (prune entries older than 90 days)
+        db.prepare(
+          `DELETE FROM visit_daily_visitors WHERE day < date(?, '-90 days')`,
+        ).run(input.day);
+      });
+      recordTx();
+    },
+
+    getAnalyticsSummary(days = 30, todayDay?: string): AnalyticsSummary {
+      const clampedDays = Math.min(Math.max(Math.floor(days || 30), 7), 90);
+      const today =
+        todayDay && /^\d{4}-\d{2}-\d{2}$/.test(todayDay)
+          ? todayDay
+          : new Intl.DateTimeFormat('en-CA', {
+              timeZone: 'Asia/Yekaterinburg',
+              year: 'numeric',
+              month: '2-digit',
+              day: '2-digit',
+            }).format(new Date());
+
+      const shiftDay = (baseDay: string, deltaDays: number): string => {
+        const [y, m, d] = baseDay.split('-').map(Number);
+        const dt = new Date(Date.UTC(y, m - 1, d + deltaDays));
+        return dt.toISOString().slice(0, 10);
+      };
+
+      const startWindow = shiftDay(today, -(clampedDays - 1));
+      const start7 = shiftDay(today, -6);
+      const start30 = shiftDay(today, -29);
+
+      const windowRows = db
+        .prepare(
+          `SELECT day, views, unique_visitors, mobile_views, desktop_views
+           FROM visit_daily_stats
+           WHERE day >= ? AND day <= ?
+           ORDER BY day ASC`,
+        )
+        .all(startWindow, today) as Array<{
+        day: string;
+        views: number;
+        unique_visitors: number;
+        mobile_views: number;
+        desktop_views: number;
+      }>;
+
+      const byDay = new Map<string, AnalyticsDayPoint>();
+      for (const row of windowRows) {
+        byDay.set(row.day, {
+          day: row.day,
+          views: Number(row.views),
+          uniqueVisitors: Number(row.unique_visitors),
+          mobileViews: Number(row.mobile_views),
+          desktopViews: Number(row.desktop_views),
+        });
+      }
+
+      const daily: AnalyticsDayPoint[] = [];
+      let mobileViews = 0;
+      let desktopViews = 0;
+      for (let i = clampedDays - 1; i >= 0; i -= 1) {
+        const dayKey = shiftDay(today, -i);
+        const point = byDay.get(dayKey) ?? {
+          day: dayKey,
+          views: 0,
+          uniqueVisitors: 0,
+          mobileViews: 0,
+          desktopViews: 0,
+        };
+        daily.push(point);
+        mobileViews += point.mobileViews;
+        desktopViews += point.desktopViews;
+      }
+
+      const sumRange = (fromDay: string): { views: number; uniqueVisitors: number } => {
+        const row = db
+          .prepare(
+            `SELECT COALESCE(SUM(views), 0) as views, COALESCE(SUM(unique_visitors), 0) as uniq
+             FROM visit_daily_stats
+             WHERE day >= ? AND day <= ?`,
+          )
+          .get(fromDay, today) as { views: number; uniq: number };
+        return { views: Number(row.views), uniqueVisitors: Number(row.uniq) };
+      };
+
+      const todayStats = byDay.get(today)
+        ? { views: byDay.get(today)!.views, uniqueVisitors: byDay.get(today)!.uniqueVisitors }
+        : sumRange(today);
+
+      const allRow = db
+        .prepare(
+          `SELECT COALESCE(SUM(views), 0) as views,
+                  COALESCE(SUM(unique_visitors), 0) as uniq,
+                  MIN(day) as first_day
+           FROM visit_daily_stats`,
+        )
+        .get() as { views: number; uniq: number; first_day: string | null };
+
+      const topSourcesRows = db
+        .prepare(
+          `SELECT source, SUM(views) as total_views
+           FROM visit_daily_referrers
+           WHERE day >= ? AND day <= ?
+           GROUP BY source
+           ORDER BY total_views DESC, source ASC
+           LIMIT 10`,
+        )
+        .all(startWindow, today) as Array<{ source: string; total_views: number }>;
+
+      return {
+        daysWindow: clampedDays,
+        today: todayStats,
+        last7Days: sumRange(start7),
+        last30Days: sumRange(start30),
+        allTime: {
+          views: Number(allRow.views),
+          uniqueVisitors: Number(allRow.uniq),
+          firstDay: allRow.first_day ? String(allRow.first_day) : null,
+        },
+        devices: { mobileViews, desktopViews },
+        daily,
+        topSources: topSourcesRows.map((r) => ({
+          source: String(r.source),
+          views: Number(r.total_views),
+        })),
+      };
+    },
+
+    resetAnalytics(): void {
+      const resetTx = db.transaction(() => {
+        db.prepare(`DELETE FROM visit_daily_stats`).run();
+        db.prepare(`DELETE FROM visit_daily_visitors`).run();
+        db.prepare(`DELETE FROM visit_daily_referrers`).run();
+      });
+      resetTx();
     },
 
     close(): void {
