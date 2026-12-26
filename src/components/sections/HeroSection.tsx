@@ -162,7 +162,7 @@ export function HeroSection() {
             )}
           </div>
 
-          <div className="lg:col-span-6">
+          <div className="relative lg:col-span-6">
             <div
               role={hasMultiplePhotos ? 'button' : undefined}
               tabIndex={hasMultiplePhotos ? 0 : undefined}
@@ -223,6 +223,36 @@ export function HeroSection() {
                 </div>
               )}
             </div>
+
+            {hasMultiplePhotos && (
+              <div
+                className="absolute inset-x-0 -bottom-7 flex items-center justify-center gap-1.5"
+                role="group"
+                aria-label="Выбор фотографии"
+              >
+                {heroPhotos.map((photoUrl, idx) => {
+                  const isCurrent = idx === activeIndex;
+                  return (
+                    <button
+                      key={`hero-ind-${photoUrl}-${idx}`}
+                      type="button"
+                      onClick={() => goToIndex(idx)}
+                      aria-label={`Показать фото ${idx + 1} из ${heroPhotos.length}`}
+                      aria-pressed={isCurrent}
+                      className="group/ind inline-flex h-5 items-center justify-center px-0.5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#F2A149]"
+                    >
+                      <span
+                        className={`block h-[2px] rounded-full transition-all duration-300 ${
+                          isCurrent
+                            ? 'w-6 bg-[#F2A149]/70'
+                            : 'w-2.5 bg-white/18 group-hover/ind:bg-white/45'
+                        }`}
+                      />
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </div>
 
