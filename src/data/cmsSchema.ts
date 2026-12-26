@@ -88,6 +88,7 @@ export interface SiteConfigData {
   heroEyebrow: string;
   heroDescription: string;
   heroImage: string;
+  heroImages?: string[];
   entryPhrase: string;
   partnerPhrase: string;
   intakeDescription: string;
@@ -245,6 +246,14 @@ export interface SiteContentSnapshot {
 
 export const CLUB_MEDIA_PRESETS: ReadonlyArray<{ src: string; label: string }> = [
   { src: '/assets/aistudio/Photo3_a0d8df2f.jpg', label: 'Пара на вечеринке' },
+  {
+    src: '/assets/aistudio/DOHGkaFQ3n03pO5vzF0Wpqrhi8BafD0ZrkG5o05AIS0KlaAGNEGsVi182WzZzM9_IEIOOJoae4_4qs4_MZxoBKvUUZcsVw_d9726f9d.jpg',
+    label: 'Свинг на вечеринке (портрет пары)',
+  },
+  {
+    src: '/assets/aistudio/tB5rZKgkblWnyXbagyomuKtWe-NYtZIKYn0gbV_T3tpkjmhrZPDrrGBlwf-vI5mTSAd2URj9rPQxIVJ95yvWqosp_1b9c6a38.jpg',
+    label: 'Поддержка под гирляндами',
+  },
   { src: '/assets/aistudio/Photo2_23a8eca3.jpg', label: 'Танцпол клуба' },
   { src: '/assets/aistudio/Photo1_ee37466c.jpg', label: 'Общее фото клуба' },
   { src: '/assets/aistudio/Photo4_c00d8925.jpg', label: 'Занятие в зале' },
@@ -324,6 +333,30 @@ export function isValidMediaUrl(raw: string): boolean {
   return isValidHttpsUrl(trimmed);
 }
 
+export function normalizeHeroImages(input: unknown, fallbackPrimary: string): string[] {
+  const result: string[] = [];
+  const seen = new Set<string>();
+  const add = (val: unknown) => {
+    if (typeof val !== 'string') return;
+    const trimmed = val.trim();
+    if (!trimmed || seen.has(trimmed) || !isValidMediaUrl(trimmed)) return;
+    if (result.length >= 10) return;
+    seen.add(trimmed);
+    result.push(trimmed);
+  };
+
+  if (Array.isArray(input)) {
+    for (const item of input) {
+      add(item);
+    }
+  }
+
+  if (result.length === 0) {
+    add(fallbackPrimary);
+  }
+  return result;
+}
+
 export function normalizeHiddenSections(input: unknown): SiteSectionKey[] {
   if (!Array.isArray(input)) return [];
   const seen = new Set<SiteSectionKey>();
@@ -394,6 +427,7 @@ export const DEFAULT_SITE_CONFIG: SiteConfigData = {
   heroDescription:
     'Клуб джазовых социальных танцев в Перми: собираемся танцевать под джаз, проводим уютные вечеринки и летние опен-эйры. Сюда приходят за музыкой, живым общением и удовольствием от танца.',
   heroImage: CLUB_INFO.heroImage,
+  heroImages: [...CLUB_INFO.heroImages],
   entryPhrase: CLUB_INFO.entryPhrase,
   partnerPhrase: CLUB_INFO.partnerPhrase,
   intakeDescription:
@@ -579,6 +613,16 @@ export function validateSiteConfig(config: unknown): ValidationResult {
   }
   if (!isValidMediaUrl(c.heroImage ?? '')) {
     return { ok: false, error: 'Укажите корректный URL главного изображения.' };
+  }
+  if (c.heroImages !== undefined) {
+    if (!Array.isArray(c.heroImages) || c.heroImages.length > 10) {
+      return { ok: false, error: 'Список главных фото должен содержать до 10 изображений.' };
+    }
+    for (const imgUrl of c.heroImages) {
+      if (!isValidMediaUrl(imgUrl ?? '')) {
+        return { ok: false, error: 'Одно из главных изображений имеет некорректный URL.' };
+      }
+    }
   }
   if (!isValidMediaUrl(c.logo ?? '')) {
     return { ok: false, error: 'Укажите корректный URL логотипа.' };
@@ -986,9 +1030,15 @@ export function validateFullContentSnapshot(
   }
 
   const cfg = payload.siteConfig as SiteConfigData;
+  const normalizedHeroImages = normalizeHeroImages(
+    cfg.heroImages !== undefined ? cfg.heroImages : [cfg.heroImage],
+    cfg.heroImage,
+  );
   const normalizedConfig: SiteConfigData = {
     ...DEFAULT_SITE_CONFIG,
     ...cfg,
+    heroImage: normalizedHeroImages[0] ?? cfg.heroImage,
+    heroImages: normalizedHeroImages,
     announcementEnabled: Boolean(cfg.announcementEnabled),
     announcementText: cfg.announcementText ?? '',
     announcementLinkLabel: cfg.announcementLinkLabel ?? '',

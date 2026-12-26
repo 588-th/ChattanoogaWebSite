@@ -1,5 +1,16 @@
-import { ArrowDown } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { ArrowDown, ChevronRight } from 'lucide-react';
 import { useSiteContent } from '../../context/SiteContentContext';
+
+function getHeroPhotoPosition(src: string): string {
+  if (
+    src.includes('DOHGkaFQ3n03pO5vzF0Wpqrhi8BafD0ZrkG5o05AIS0KlaAGNEGsVi182WzZzM9') ||
+    src.includes('tB5rZKgkblWnyXbagyomuKtWe-NYtZIKYn0gbV_T3tpkjmhrZPDrrGBlwf-vI5mTS')
+  ) {
+    return 'object-[50%_22%]';
+  }
+  return 'object-center';
+}
 
 export function HeroSection() {
   const { content } = useSiteContent();
@@ -11,8 +22,67 @@ export function HeroSection() {
   const showScheduleCta = !hiddenSections.has('schedule');
   const showIntakeCta = !hiddenSections.has('intake');
 
+  const heroPhotos = useMemo(() => {
+    const raw =
+      siteConfig.heroImages && siteConfig.heroImages.length > 0
+        ? siteConfig.heroImages
+        : [siteConfig.heroImage];
+    const clean = raw.map((u) => u.trim()).filter(Boolean);
+    return clean.length > 0 ? clean : [siteConfig.heroImage];
+  }, [siteConfig.heroImage, siteConfig.heroImages]);
+
+  const [activeIndex, setActiveIndex] = useState(0);
+  const [prevIndex, setPrevIndex] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (activeIndex >= heroPhotos.length) {
+      setActiveIndex(0);
+      setPrevIndex(null);
+    }
+  }, [activeIndex, heroPhotos.length]);
+
+  // Warm up secondary hero photos after initial render so the first click transitions instantaneously
+  useEffect(() => {
+    if (heroPhotos.length <= 1) return;
+    const timer = window.setTimeout(() => {
+      for (let i = 1; i < heroPhotos.length; i += 1) {
+        const img = new Image();
+        img.referrerPolicy = 'no-referrer';
+        img.src = heroPhotos[i];
+      }
+    }, 600);
+    return () => window.clearTimeout(timer);
+  }, [heroPhotos]);
+
+  const goToIndex = useCallback(
+    (nextIdx: number) => {
+      if (heroPhotos.length <= 1) return;
+      const wrapped = ((nextIdx % heroPhotos.length) + heroPhotos.length) % heroPhotos.length;
+      if (wrapped === activeIndex) return;
+      setPrevIndex(activeIndex);
+      setActiveIndex(wrapped);
+    },
+    [activeIndex, heroPhotos.length],
+  );
+
+  const handleNextPhoto = useCallback(() => {
+    goToIndex(activeIndex + 1);
+  }, [activeIndex, goToIndex]);
+
+  const handlePhotoKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (heroPhotos.length <= 1) return;
+    if (event.key === 'Enter' || event.key === ' ' || event.key === 'ArrowRight') {
+      event.preventDefault();
+      handleNextPhoto();
+    } else if (event.key === 'ArrowLeft') {
+      event.preventDefault();
+      goToIndex(activeIndex - 1);
+    }
+  };
+
   const trimmedName = siteConfig.name.trim();
   const isDefaultClubTitle = trimmedName === 'Chattanooga Swing Dance Club';
+  const hasMultiplePhotos = heroPhotos.length > 1;
 
   return (
     <section
@@ -93,19 +163,65 @@ export function HeroSection() {
           </div>
 
           <div className="lg:col-span-6">
-            <div className="relative h-full min-h-[280px] overflow-hidden rounded-2xl border border-white/15 bg-[#2B211B] shadow-[0_24px_60px_rgba(0,0,0,0.45)] ring-1 ring-inset ring-white/10 sm:min-h-[360px] lg:min-h-[400px]">
-              <img
-                src={siteConfig.heroImage}
-                alt={`Пара танцует свинг на вечеринке ${siteConfig.name} в городе ${siteConfig.city}`}
-                referrerPolicy="no-referrer"
-                fetchPriority="high"
-                decoding="async"
-                className="h-full w-full object-cover object-center"
-              />
+            <div
+              role={hasMultiplePhotos ? 'button' : undefined}
+              tabIndex={hasMultiplePhotos ? 0 : undefined}
+              onClick={hasMultiplePhotos ? handleNextPhoto : undefined}
+              onKeyDown={hasMultiplePhotos ? handlePhotoKeyDown : undefined}
+              aria-label={
+                hasMultiplePhotos
+                  ? `Фото ${activeIndex + 1} из ${heroPhotos.length}. Нажмите, чтобы показать следующее фото`
+                  : undefined
+              }
+              data-testid="hero-photo-stage"
+              className={`group relative h-full min-h-[280px] select-none overflow-hidden rounded-2xl border border-white/15 bg-[#2B211B] shadow-[0_24px_60px_rgba(0,0,0,0.45)] ring-1 ring-inset ring-white/10 transition-all duration-200 ease-out sm:min-h-[360px] lg:min-h-[400px] ${
+                hasMultiplePhotos
+                  ? 'cursor-pointer hover:-translate-y-0.5 hover:border-[#F2A149]/80 hover:shadow-[0_28px_68px_rgba(0,0,0,0.55),0_0_0_1px_rgba(242,161,73,0.35)] active:translate-y-0 active:scale-[0.992] focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#F2A149]'
+                  : ''
+              }`}
+            >
+              {heroPhotos.map((photoUrl, idx) => {
+                const isActive = idx === activeIndex;
+                const isExiting = idx === prevIndex && idx !== activeIndex;
+                const positionClass = getHeroPhotoPosition(photoUrl);
+
+                return (
+                  <img
+                    key={`${photoUrl}-${idx}`}
+                    src={photoUrl}
+                    alt={`Пара танцует свинг на вечеринке ${siteConfig.name} в городе ${siteConfig.city}`}
+                    referrerPolicy="no-referrer"
+                    fetchPriority={idx === 0 ? 'high' : undefined}
+                    loading={idx === 0 ? 'eager' : 'lazy'}
+                    decoding="async"
+                    aria-hidden={!isActive}
+                    className={`absolute inset-0 h-full w-full object-cover ${positionClass} transition-all duration-700 ease-[cubic-bezier(0.22,1,0.36,1)] will-change-[opacity,transform] ${
+                      isActive
+                        ? `z-20 scale-100 opacity-100 blur-0 ${
+                            hasMultiplePhotos ? 'group-hover:scale-[1.03]' : ''
+                          }`
+                        : isExiting
+                          ? 'pointer-events-none z-10 scale-[1.05] opacity-0 blur-[2px]'
+                          : 'pointer-events-none z-0 scale-[1.03] opacity-0 blur-0'
+                    }`}
+                  />
+                );
+              })}
+
               <div
                 aria-hidden="true"
-                className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#201813]/45 via-transparent to-transparent"
+                className="pointer-events-none absolute inset-0 z-30 bg-gradient-to-t from-[#201813]/45 via-transparent to-transparent transition-opacity duration-200 group-hover:from-[#19120E]/60"
               />
+
+              {hasMultiplePhotos && (
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute bottom-4 right-4 z-40 inline-flex translate-y-1.5 items-center gap-1.5 rounded-lg border border-[#F2A149]/55 bg-[#201813]/85 px-3 py-1.5 text-xs font-semibold text-[#FAF4E8] opacity-0 shadow-[0_8px_24px_rgba(0,0,0,0.45)] backdrop-blur-xs transition-all duration-200 ease-out group-hover:translate-y-0 group-hover:opacity-100 group-focus-visible:translate-y-0 group-focus-visible:opacity-100"
+                >
+                  <span>Следующее фото</span>
+                  <ChevronRight className="h-3.5 w-3.5 text-[#F2A149] transition-transform duration-200 group-hover:translate-x-0.5" />
+                </div>
+              )}
             </div>
           </div>
         </div>

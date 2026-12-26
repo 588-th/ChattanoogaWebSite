@@ -1242,6 +1242,9 @@ export function createApiApp(db: ClubDatabase, options: ServerOptions = {}) {
     };
 
     addUsage(snapshot.siteConfig.heroImage, 'Главное фото');
+    for (const heroUrl of snapshot.siteConfig.heroImages ?? []) {
+      addUsage(heroUrl, 'Главное фото');
+    }
     addUsage(snapshot.siteConfig.logo, 'Логотип');
     for (const dir of snapshot.directions) {
       addUsage(dir.teacherPhoto, `Направление: ${dir.name}`);

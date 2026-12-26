@@ -99,6 +99,11 @@ export function describeSiteConfigChanges(
       changedFields.push(label);
     }
   }
+  const beforeHeroList = (before.heroImages ?? [before.heroImage]).join('|');
+  const afterHeroList = (after.heroImages ?? [after.heroImage]).join('|');
+  if (beforeHeroList !== afterHeroList && !changedFields.includes('главное фото')) {
+    changedFields.push('фотографии первого экрана');
+  }
 
   const parts: string[] = [];
   if (newlyHidden.length > 0) {

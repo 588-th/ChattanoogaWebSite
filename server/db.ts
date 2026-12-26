@@ -13,6 +13,7 @@ import {
   DEFAULT_SITE_CONFIG,
   DEFAULT_SOCIAL_LINKS,
   DEFAULT_VENUES,
+  normalizeHeroImages,
   normalizeHiddenSections,
   type ApplicationPartnerMode,
   type ApplicationStatus,
@@ -227,6 +228,7 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
       hero_eyebrow TEXT NOT NULL,
       hero_description TEXT NOT NULL,
       hero_image TEXT NOT NULL,
+      hero_images TEXT NOT NULL DEFAULT '[]',
       entry_phrase TEXT NOT NULL,
       partner_phrase TEXT NOT NULL,
       intake_description TEXT NOT NULL,
@@ -445,6 +447,11 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
   ensureColumn('site_config', 'announcement_link_label', "TEXT NOT NULL DEFAULT ''");
   ensureColumn('site_config', 'announcement_link_url', "TEXT NOT NULL DEFAULT ''");
   ensureColumn('site_config', 'hidden_sections', "TEXT NOT NULL DEFAULT '[]'");
+  const addedHeroImages = ensureColumn(
+    'site_config',
+    'hero_images',
+    "TEXT NOT NULL DEFAULT '[]'",
+  );
   const addedSignupDescription = ensureColumn(
     'site_config',
     'signup_description',
@@ -457,6 +464,21 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
   ensureColumn('audit_logs', 'rollback_payload', "TEXT NOT NULL DEFAULT ''");
   ensureColumn('audit_logs', 'rolled_back_at', 'TEXT');
   ensureColumn('audit_logs', 'rolled_back_by', 'TEXT');
+
+  if (addedHeroImages) {
+    const existingCfg = db
+      .prepare(`SELECT hero_image FROM site_config WHERE id = 'main'`)
+      .get() as { hero_image?: string } | undefined;
+    if (existingCfg) {
+      const merged = normalizeHeroImages(
+        [existingCfg.hero_image ?? DEFAULT_SITE_CONFIG.heroImage, ...(DEFAULT_SITE_CONFIG.heroImages ?? [])],
+        existingCfg.hero_image ?? DEFAULT_SITE_CONFIG.heroImage,
+      );
+      db.prepare(`UPDATE site_config SET hero_images = ? WHERE id = 'main'`).run(
+        JSON.stringify(merged),
+      );
+    }
+  }
 
   if (addedSignupDescription) {
     db.prepare(
@@ -483,7 +505,7 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
 
   const upsertSiteConfigStmt = db.prepare(`
     INSERT INTO site_config (
-      id, name, short_name, city, hero_eyebrow, hero_description, hero_image,
+      id, name, short_name, city, hero_eyebrow, hero_description, hero_image, hero_images,
       entry_phrase, partner_phrase, intake_description,
       schedule_eyebrow, schedule_description, pricing_description, venues_description,
       events_description, gallery_description, faq_description, signup_description,
@@ -491,7 +513,7 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
       announcement_enabled, announcement_text, announcement_link_label, announcement_link_url,
       hidden_sections, updated_at
     ) VALUES (
-      'main', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+      'main', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
     )
     ON CONFLICT(id) DO UPDATE SET
       name = excluded.name,
@@ -500,6 +522,7 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
       hero_eyebrow = excluded.hero_eyebrow,
       hero_description = excluded.hero_description,
       hero_image = excluded.hero_image,
+      hero_images = excluded.hero_images,
       entry_phrase = excluded.entry_phrase,
       partner_phrase = excluded.partner_phrase,
       intake_description = excluded.intake_description,
@@ -710,13 +733,19 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
   let lastPrunedVisitorDay = '';
 
   const saveSiteConfig = (config: SiteConfigData) => {
+    const normalizedHeroImages = normalizeHeroImages(
+      config.heroImages !== undefined ? config.heroImages : [config.heroImage],
+      config.heroImage,
+    );
+    const primaryHeroImage = normalizedHeroImages[0] ?? config.heroImage;
     upsertSiteConfigStmt.run(
       config.name,
       config.shortName,
       config.city,
       config.heroEyebrow,
       config.heroDescription,
-      config.heroImage,
+      primaryHeroImage,
+      JSON.stringify(normalizedHeroImages),
       config.entryPhrase,
       config.partnerPhrase,
       config.intakeDescription,
@@ -1074,6 +1103,14 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
             heroEyebrow: String(cfgRow.hero_eyebrow),
             heroDescription: String(cfgRow.hero_description),
             heroImage: String(cfgRow.hero_image),
+            heroImages: (() => {
+              try {
+                const parsed = JSON.parse(String(cfgRow.hero_images ?? '[]'));
+                return normalizeHeroImages(parsed, String(cfgRow.hero_image));
+              } catch {
+                return normalizeHeroImages([], String(cfgRow.hero_image));
+              }
+            })(),
             entryPhrase: String(cfgRow.entry_phrase),
             partnerPhrase: String(cfgRow.partner_phrase),
             intakeDescription: String(cfgRow.intake_description),

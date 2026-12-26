@@ -88,6 +88,11 @@ export const CLUB_INFO = {
   instagramUrl: 'https://www.instagram.com/chattanooga_dance_club?gwpx=cml2bWl3dGQ0a2l6',
   logo: '/assets/LogoWhite.svg',
   heroImage: '/assets/aistudio/Photo3_a0d8df2f.jpg',
+  heroImages: [
+    '/assets/aistudio/Photo3_a0d8df2f.jpg',
+    '/assets/aistudio/DOHGkaFQ3n03pO5vzF0Wpqrhi8BafD0ZrkG5o05AIS0KlaAGNEGsVi182WzZzM9_IEIOOJoae4_4qs4_MZxoBKvUUZcsVw_d9726f9d.jpg',
+    '/assets/aistudio/tB5rZKgkblWnyXbagyomuKtWe-NYtZIKYn0gbV_T3tpkjmhrZPDrrGBlwf-vI5mTSAd2URj9rPQxIVJ95yvWqosp_1b9c6a38.jpg',
+  ],
 } as const;
 
 export const DIRECTIONS: DirectionInfo[] = [

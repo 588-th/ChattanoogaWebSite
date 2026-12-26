@@ -52,14 +52,22 @@ export function GeneralTab({ onStatus, onFooterActionChange }: AdminTabProps) {
     setForm(content.siteConfig);
   }, [content.siteConfig]);
 
+  const formHeroImages = useMemo(() => {
+    const list = form.heroImages && form.heroImages.length > 0 ? form.heroImages : [form.heroImage];
+    return list;
+  }, [form.heroImage, form.heroImages]);
+
   const dirty = useMemo(() => {
     const server = content.siteConfig;
     const fieldsChanged = GENERAL_FIELDS.some((key) => form[key] !== server[key]);
     if (fieldsChanged) return true;
+    const serverHero =
+      server.heroImages && server.heroImages.length > 0 ? server.heroImages : [server.heroImage];
+    if (formHeroImages.join('|') !== serverHero.join('|')) return true;
     const a = [...form.hiddenSections].sort().join(',');
     const b = [...server.hiddenSections].sort().join(',');
     return a !== b;
-  }, [form, content.siteConfig]);
+  }, [form, formHeroImages, content.siteConfig]);
 
   useEffect(() => {
     onFooterActionChange({
@@ -78,6 +86,8 @@ export function GeneralTab({ onStatus, onFooterActionChange }: AdminTabProps) {
     e.preventDefault();
     setSaving(true);
     try {
+      const cleanedHeroImages = formHeroImages.map((u) => u.trim()).filter(Boolean);
+      const primaryHero = cleanedHeroImages[0] ?? form.heroImage;
       await updateSiteConfig({
         ...content.siteConfig,
         name: form.name,
@@ -85,7 +95,8 @@ export function GeneralTab({ onStatus, onFooterActionChange }: AdminTabProps) {
         city: form.city,
         heroEyebrow: form.heroEyebrow,
         heroDescription: form.heroDescription,
-        heroImage: form.heroImage,
+        heroImage: primaryHero,
+        heroImages: cleanedHeroImages.length > 0 ? cleanedHeroImages : [primaryHero],
         logo: form.logo,
         entryPhrase: form.entryPhrase,
         partnerPhrase: form.partnerPhrase,
@@ -107,6 +118,61 @@ export function GeneralTab({ onStatus, onFooterActionChange }: AdminTabProps) {
 
   const set = <K extends keyof SiteConfigData>(key: K, val: SiteConfigData[K]) =>
     setForm((prev) => ({ ...prev, [key]: val }));
+
+  const updateHeroImageAt = (index: number, nextUrl: string) => {
+    setForm((prev) => {
+      const current =
+        prev.heroImages && prev.heroImages.length > 0 ? [...prev.heroImages] : [prev.heroImage];
+      current[index] = nextUrl;
+      return {
+        ...prev,
+        heroImage: current[0] ?? prev.heroImage,
+        heroImages: current,
+      };
+    });
+  };
+
+  const addHeroImage = () => {
+    setForm((prev) => {
+      const current =
+        prev.heroImages && prev.heroImages.length > 0 ? [...prev.heroImages] : [prev.heroImage];
+      if (current.length >= 10) return prev;
+      return {
+        ...prev,
+        heroImages: [...current, prev.heroImage],
+      };
+    });
+  };
+
+  const removeHeroImageAt = (index: number) => {
+    setForm((prev) => {
+      const current =
+        prev.heroImages && prev.heroImages.length > 0 ? [...prev.heroImages] : [prev.heroImage];
+      if (current.length <= 1) return prev;
+      const next = current.filter((_, i) => i !== index);
+      return {
+        ...prev,
+        heroImage: next[0] ?? prev.heroImage,
+        heroImages: next,
+      };
+    });
+  };
+
+  const moveHeroImage = (index: number, delta: -1 | 1) => {
+    setForm((prev) => {
+      const current =
+        prev.heroImages && prev.heroImages.length > 0 ? [...prev.heroImages] : [prev.heroImage];
+      const targetIndex = index + delta;
+      if (targetIndex < 0 || targetIndex >= current.length) return prev;
+      const next = [...current];
+      [next[index], next[targetIndex]] = [next[targetIndex], next[index]];
+      return {
+        ...prev,
+        heroImage: next[0] ?? prev.heroImage,
+        heroImages: next,
+      };
+    });
+  };
 
   const toggleSection = (key: SiteSectionKey) => {
     setForm((prev) => {
@@ -199,12 +265,66 @@ export function GeneralTab({ onStatus, onFooterActionChange }: AdminTabProps) {
         />
       </div>
 
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-        <MediaUrlField
-          label="Главное фото (Hero)"
-          value={form.heroImage}
-          onChange={(val) => set('heroImage', val)}
-        />
+      <div className="rounded-xl border border-[#E5DFD5] bg-white p-4 sm:p-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-bold text-[#1A1714]">Фотографии первого экрана (Hero)</h3>
+            <p className="mt-0.5 text-xs text-[#5C554D]">
+              Если добавить несколько фото, они будут плавно переключаться по клику на главную
+              фотографию. Первое фото используется как основное.
+            </p>
+          </div>
+          {formHeroImages.length < 10 && (
+            <button
+              type="button"
+              onClick={addHeroImage}
+              className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-[#D4C9B8] bg-[#FAF8F4] px-3 py-1.5 text-xs font-semibold text-[#1A1714] transition-colors hover:border-[#B86005] hover:bg-[#FFF4E6]"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Добавить фото
+            </button>
+          )}
+        </div>
+
+        <div className="mt-4 space-y-3">
+          {formHeroImages.map((imgUrl, idx) => (
+            <div
+              key={`hero-img-${idx}`}
+              className="rounded-xl border border-[#E5DFD5] bg-[#FAF8F4] p-3"
+            >
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <span className="text-xs font-bold text-[#1A1714]">
+                  {idx === 0 ? 'Главное фото #1 (основное)' : `Фото #${idx + 1}`}
+                </span>
+                <div className="flex items-center gap-1.5">
+                  {formHeroImages.length > 1 && (
+                    <ReorderButtons
+                      isFirst={idx === 0}
+                      isLast={idx === formHeroImages.length - 1}
+                      onMovePrev={() => moveHeroImage(idx, -1)}
+                      onMoveNext={() => moveHeroImage(idx, 1)}
+                      itemLabel={`фото #${idx + 1}`}
+                    />
+                  )}
+                  {formHeroImages.length > 1 && (
+                    <ConfirmDeleteButton
+                      label="Убрать"
+                      onConfirm={() => removeHeroImageAt(idx)}
+                    />
+                  )}
+                </div>
+              </div>
+              <MediaUrlField
+                label=""
+                value={imgUrl}
+                onChange={(val) => updateHeroImageAt(idx, val)}
+              />
+            </div>
+          ))}
+        </div>
+      </div>
+
+      <div>
         <MediaUrlField
           label="Логотип клуба"
           value={form.logo}
