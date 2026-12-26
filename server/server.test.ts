@@ -25,7 +25,11 @@ import {
 import { renderHydratedIndexHtml } from './compression.ts';
 import { createClubDatabase } from './db.ts';
 import { createApiApp } from '../server.ts';
-import { DEFAULT_SITE_CONTENT, isValidMediaUrl } from '../src/data/cmsSchema.ts';
+import {
+  DEFAULT_SITE_CONTENT,
+  isValidMediaUrl,
+  resolveGalleryCaption,
+} from '../src/data/cmsSchema.ts';
 
 test('scrypt password hashing and username/password validation work reliably', () => {
   const hash = hashPassword('swing-perm-2026');
@@ -1606,6 +1610,159 @@ test('server compresses JSON with Brotli and Gzip and safely hydrates index.html
     await new Promise<void>((resolve) => server.close(() => resolve()));
     db.close();
     fs.rmSync(tempStaticDir, { recursive: true, force: true });
+  }
+});
+
+test('media library supports renaming uploaded and built-in images and gallery resolves default media titles vs custom/empty overrides', async () => {
+  const tempUploadsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'chattanooga-media-rename-'));
+  const db = createClubDatabase(':memory:');
+  const app = createApiApp(db, {
+    adminPasswordEnv: '',
+    sessionSecret: crypto.randomBytes(32),
+    uploadsDir: tempUploadsDir,
+  });
+  const server = await new Promise<ReturnType<typeof app.listen>>((resolve) => {
+    const s = app.listen(0, '127.0.0.1', () => resolve(s));
+  });
+  const port = (server.address() as AddressInfo).port;
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    // 1. Unauthenticated rename MUST fail with 401
+    const unauthRename = await fetch(`${baseUrl}/api/admin/media/label`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: '/assets/aistudio/Photo1_ee37466c.jpg', label: 'Хак' }),
+    });
+    assert.equal(unauthRename.status, 401);
+
+    const ownerRes = await fetch(`${baseUrl}/api/auth/setup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'owner', displayName: 'Владелец', password: 'owner-password' }),
+    });
+    const owner = await ownerRes.json();
+    const authHeaders = {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${owner.token}`,
+    };
+
+    // 2. Upload with originalName seeds a clean initial title without extension
+    const uploadRes = await fetch(`${baseUrl}/api/uploads`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({
+        dataUrl: TINY_PNG_DATA_URL,
+        originalName: 'Весенняя_вечеринка_2026.png',
+      }),
+    });
+    assert.equal(uploadRes.status, 201);
+    const uploaded = await uploadRes.json();
+    assert.equal(uploaded.label, 'Весенняя вечеринка 2026');
+
+    // 3. Invalid URLs / traversal / empty label rejected with 400
+    const traversalRename = await fetch(`${baseUrl}/api/admin/media/label`, {
+      method: 'PATCH',
+      headers: authHeaders,
+      body: JSON.stringify({ url: '/uploads/../etc/passwd', label: 'Плохой путь' }),
+    });
+    assert.equal(traversalRename.status, 400);
+
+    const emptyLabelRename = await fetch(`${baseUrl}/api/admin/media/label`, {
+      method: 'PATCH',
+      headers: authHeaders,
+      body: JSON.stringify({ url: uploaded.url, label: '   ' }),
+    });
+    assert.equal(emptyLabelRename.status, 400);
+
+    // 4. Add gallery items: one linked to media title, one custom text, one explicitly empty
+    const mediaGalleryRes = await fetch(`${baseUrl}/api/gallery/gal-media-mode`, {
+      method: 'PUT',
+      headers: authHeaders,
+      body: JSON.stringify({
+        src: uploaded.url,
+        alt: '',
+        caption: '',
+        captionMode: 'media',
+        kind: 'Фотография клуба',
+        aspect: 'wide',
+        order: 90,
+      }),
+    });
+    assert.equal(mediaGalleryRes.status, 200);
+
+    const customGalleryRes = await fetch(`${baseUrl}/api/gallery/gal-custom-empty`, {
+      method: 'PUT',
+      headers: authHeaders,
+      body: JSON.stringify({
+        src: uploaded.url,
+        alt: 'Без подписи',
+        caption: '',
+        captionMode: 'custom',
+        kind: 'Фотография клуба',
+        aspect: 'wide',
+        order: 91,
+      }),
+    });
+    assert.equal(customGalleryRes.status, 200);
+
+    const overrideGalleryRes = await fetch(`${baseUrl}/api/gallery/gal-custom-text`, {
+      method: 'PUT',
+      headers: authHeaders,
+      body: JSON.stringify({
+        src: uploaded.url,
+        alt: 'Своя подпись',
+        caption: 'Открытие летнего сезона',
+        captionMode: 'custom',
+        kind: 'Фотография клуба',
+        aspect: 'wide',
+        order: 92,
+      }),
+    });
+    assert.equal(overrideGalleryRes.status, 200);
+
+    // 5. Rename both uploaded and built-in image -> live gallery caption updates automatically
+    const renameUploadedRes = await fetch(`${baseUrl}/api/admin/media/label`, {
+      method: 'PATCH',
+      headers: authHeaders,
+      body: JSON.stringify({ url: uploaded.url, label: 'Субботний линди-хоп на Окулова' }),
+    });
+    assert.equal(renameUploadedRes.status, 200);
+    const afterRename = await renameUploadedRes.json();
+    assert.equal(afterRename.ok, true);
+    assert.equal(afterRename.content.mediaLabels[uploaded.url], 'Субботний линди-хоп на Окулова');
+
+    const builtinUrl = '/assets/aistudio/Photo1_ee37466c.jpg';
+    const renameBuiltinRes = await fetch(`${baseUrl}/api/admin/media/label`, {
+      method: 'PATCH',
+      headers: authHeaders,
+      body: JSON.stringify({ url: builtinUrl, label: 'Общий кадр вечеринки' }),
+    });
+    assert.equal(renameBuiltinRes.status, 200);
+    const afterBuiltinRename = await renameBuiltinRes.json();
+    assert.equal(afterBuiltinRename.content.mediaLabels[builtinUrl], 'Общий кадр вечеринки');
+
+    // Verify public /api/content exposes mediaLabels and gallery caption modes accurately
+    const publicContent = await (await fetch(`${baseUrl}/api/content`)).json();
+    const mediaItem = publicContent.galleryItems.find((g: { id: string }) => g.id === 'gal-media-mode');
+    const emptyItem = publicContent.galleryItems.find((g: { id: string }) => g.id === 'gal-custom-empty');
+    const customItem = publicContent.galleryItems.find((g: { id: string }) => g.id === 'gal-custom-text');
+
+    assert.equal(mediaItem.captionMode, 'media');
+    assert.equal(resolveGalleryCaption(mediaItem, publicContent.mediaLabels), 'Субботний линди-хоп на Окулова');
+    assert.equal(resolveGalleryCaption(emptyItem, publicContent.mediaLabels), '');
+    assert.equal(resolveGalleryCaption(customItem, publicContent.mediaLabels), 'Открытие летнего сезона');
+
+    // Audit log recorded media.rename
+    const auditRes = await fetch(`${baseUrl}/api/admin/audit-logs`, {
+      headers: { Authorization: `Bearer ${owner.token}` },
+    });
+    const { logs } = await auditRes.json();
+    assert.ok(logs.some((l: { action: string }) => l.action === 'media.rename'));
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    db.close();
+    fs.rmSync(tempUploadsDir, { recursive: true, force: true });
   }
 });
 

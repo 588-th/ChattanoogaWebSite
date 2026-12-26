@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   Download,
@@ -6,12 +6,16 @@ import {
   MapPin,
   Plus,
   RotateCcw,
+  Search,
   ShieldCheck,
   Upload,
+  X,
 } from 'lucide-react';
 import {
   buildDefaultVenueMapUrl,
   generateSafeId,
+  resolveGalleryCaption,
+  resolveMediaLabel,
   type ClubEventRecord,
   type FaqItemRecord,
   type GalleryItemRecord,
@@ -27,6 +31,7 @@ import {
   moveItemInList,
   ReorderButtons,
   SectionIntroEditor,
+  useScrollIntoViewOnOpen,
   VisibilityToggleButton,
   type AdminTabProps,
 } from './AdminSharedControls';
@@ -37,6 +42,7 @@ export function SocialsTab({ onStatus, onFooterActionChange }: AdminTabProps) {
   const [saving, setSaving] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [reordering, setReordering] = useState(false);
+  const editFormRef = useScrollIntoViewOnOpen(Boolean(editing));
 
   const handleCancelEdit = useCallback(() => setEditing(null), []);
 
@@ -142,9 +148,10 @@ export function SocialsTab({ onStatus, onFooterActionChange }: AdminTabProps) {
 
       {editing && (
         <form
+          ref={editFormRef}
           id="admin-social-form"
           onSubmit={handleSave}
-          className="space-y-4 rounded-xl border-2 border-[#E37A09]/40 bg-[#FFFDF9] p-5"
+          className="space-y-4 rounded-xl border-2 border-[#E37A09]/45 bg-[#FFFDF9] p-5"
         >
           <h3 className="text-base font-bold text-[#1A1714]">
             {content.socialLinks.some((s) => s.id === editing.id)
@@ -290,6 +297,7 @@ export function VenuesTab({ onStatus, onFooterActionChange }: AdminTabProps) {
   const [editing, setEditing] = useState<VenueRecord | null>(null);
   const [saving, setSaving] = useState(false);
   const [reordering, setReordering] = useState(false);
+  const editFormRef = useScrollIntoViewOnOpen(Boolean(editing));
 
   const handleCancelEdit = useCallback(() => setEditing(null), []);
 
@@ -373,9 +381,10 @@ export function VenuesTab({ onStatus, onFooterActionChange }: AdminTabProps) {
 
       {editing && (
         <form
+          ref={editFormRef}
           id="admin-venue-form"
           onSubmit={handleSave}
-          className="space-y-4 rounded-xl border-2 border-[#E37A09]/40 bg-[#FFFDF9] p-5"
+          className="space-y-4 rounded-xl border-2 border-[#E37A09]/45 bg-[#FFFDF9] p-5"
         >
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
             <div>
@@ -523,6 +532,7 @@ export function EventsTab({ onStatus, onFooterActionChange }: AdminTabProps) {
   const [saving, setSaving] = useState(false);
   const [reordering, setReordering] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const editFormRef = useScrollIntoViewOnOpen(Boolean(editing));
 
   const handleCancelEdit = useCallback(() => setEditing(null), []);
 
@@ -627,9 +637,10 @@ export function EventsTab({ onStatus, onFooterActionChange }: AdminTabProps) {
 
       {editing && (
         <form
+          ref={editFormRef}
           id="admin-event-form"
           onSubmit={handleSave}
-          className="space-y-4 rounded-xl border-2 border-[#E37A09]/40 bg-[#FFFDF9] p-5"
+          className="space-y-4 rounded-xl border-2 border-[#E37A09]/45 bg-[#FFFDF9] p-5"
         >
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
             <div>
@@ -788,13 +799,22 @@ export function EventsTab({ onStatus, onFooterActionChange }: AdminTabProps) {
   );
 }
 
+const ADMIN_GALLERY_BATCH_SIZE = 18;
+
 export function GalleryTab({ onStatus, onFooterActionChange }: AdminTabProps) {
   const { content, upsertGalleryItem, deleteGalleryItem, reorderItems } = useSiteContent();
   const [editing, setEditing] = useState<GalleryItemRecord | null>(null);
   const [saving, setSaving] = useState(false);
   const [reordering, setReordering] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [visibleLimit, setVisibleLimit] = useState(ADMIN_GALLERY_BATCH_SIZE);
+  const editFormRef = useScrollIntoViewOnOpen(Boolean(editing));
 
   const handleCancelEdit = useCallback(() => setEditing(null), []);
+
+  useEffect(() => {
+    setVisibleLimit(ADMIN_GALLERY_BATCH_SIZE);
+  }, [searchQuery]);
 
   useEffect(() => {
     if (!editing) return;
@@ -828,6 +848,7 @@ export function GalleryTab({ onStatus, onFooterActionChange }: AdminTabProps) {
       src: '/assets/aistudio/Photo1_ee37466c.jpg',
       alt: '',
       caption: '',
+      captionMode: 'media',
       kind: 'Фотография клуба',
       aspect: 'wide',
       order: content.galleryItems.length,
@@ -839,9 +860,15 @@ export function GalleryTab({ onStatus, onFooterActionChange }: AdminTabProps) {
     if (!editing) return;
     setSaving(true);
     try {
+      const captionMode = editing.captionMode ?? 'media';
+      const resolvedCaption = resolveGalleryCaption(
+        { ...editing, captionMode },
+        content.mediaLabels,
+      );
       await upsertGalleryItem({
         ...editing,
-        alt: editing.alt.trim() || editing.caption.trim(),
+        captionMode,
+        alt: editing.alt.trim() || resolvedCaption,
       });
       setEditing(null);
       onStatus('success', 'Элемент галереи сохранён.');
@@ -852,16 +879,44 @@ export function GalleryTab({ onStatus, onFooterActionChange }: AdminTabProps) {
     }
   };
 
+  const indexedItems = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    const mapped = content.galleryItems.map((item, originalIndex) => ({
+      item,
+      originalIndex,
+      resolvedCaption: resolveGalleryCaption(item, content.mediaLabels),
+    }));
+    if (!q) return mapped;
+    return mapped.filter(
+      ({ item, resolvedCaption }) =>
+        resolvedCaption.toLowerCase().includes(q) ||
+        item.alt.toLowerCase().includes(q) ||
+        item.src.toLowerCase().includes(q),
+    );
+  }, [content.galleryItems, content.mediaLabels, searchQuery]);
+
+  const visibleEntries = useMemo(
+    () => indexedItems.slice(0, visibleLimit),
+    [indexedItems, visibleLimit],
+  );
+  const remainingCount = Math.max(0, indexedItems.length - visibleEntries.length);
+
+  const editingCaptionMode = editing?.captionMode ?? 'custom';
+  const editingMediaTitle = editing
+    ? resolveMediaLabel(editing.src, content.mediaLabels)
+    : '';
+
   return (
     <div className="space-y-5">
       <div className="flex items-center justify-between gap-4">
         <p className="text-sm text-[#5C554D]">
-          Загружайте фото с компьютера, выбирайте из архива клуба, меняйте подписи или порядок.
+          Загружайте фото или выбирайте из медиатеки. По умолчанию подпись берётся из названия
+          изображения, но её можно заменить своим текстом или скрыть.
         </p>
         <button
           type="button"
           onClick={startNew}
-          className="inline-flex min-h-10 shrink-0 items-center gap-1.5 rounded-lg bg-[#1A1714] px-4 py-2 text-xs font-semibold text-white hover:bg-[#332E29]"
+          className="inline-flex min-h-10 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-[#1A1714] px-4 py-2 text-xs font-semibold text-white hover:bg-[#332E29]"
         >
           <Plus className="h-4 w-4" />
           Добавить фото
@@ -879,39 +934,101 @@ export function GalleryTab({ onStatus, onFooterActionChange }: AdminTabProps) {
 
       {editing && (
         <form
+          ref={editFormRef}
           id="admin-gallery-form"
           onSubmit={handleSave}
-          className="space-y-4 rounded-xl border-2 border-[#E37A09]/40 bg-[#FFFDF9] p-5"
+          className="space-y-4 rounded-xl border-2 border-[#E37A09]/45 bg-[#FFFDF9] p-5"
         >
           <MediaUrlField
-            label="Изображение (загрузка, https://... или фото клуба)"
+            label="Изображение (загрузка, медиатека или ссылка)"
             value={editing.src}
             onChange={(val) => setEditing({ ...editing, src: val })}
           />
 
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <div>
-              <label className={labelClass}>Подпись под кадром (необязательно)</label>
-              <input
-                type="text"
-                value={editing.caption}
-                onChange={(e) => setEditing({ ...editing, caption: e.target.value })}
-                placeholder="Можно оставить пустым"
-                className={fieldClass}
-                maxLength={240}
-              />
+          <div className="space-y-2.5 rounded-xl border border-[#E5DFD5] bg-white p-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-[#5C554D]">Подпись под кадром</span>
+              <div
+                className="inline-flex rounded-lg border border-[#D8D0C5] bg-[#FAF8F4] p-0.5"
+                role="group"
+                aria-label="Источник подписи"
+              >
+                <button
+                  type="button"
+                  data-testid="gallery-caption-mode-media"
+                  onClick={() => setEditing({ ...editing, captionMode: 'media' })}
+                  className={`whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-semibold transition-colors ${
+                    editingCaptionMode === 'media'
+                      ? 'bg-[#1A1714] text-white'
+                      : 'text-[#5C554D] hover:text-[#1A1714]'
+                  }`}
+                >
+                  Из медиатеки
+                </button>
+                <button
+                  type="button"
+                  data-testid="gallery-caption-mode-custom"
+                  onClick={() => setEditing({ ...editing, captionMode: 'custom' })}
+                  className={`whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-semibold transition-colors ${
+                    editingCaptionMode === 'custom'
+                      ? 'bg-[#1A1714] text-white'
+                      : 'text-[#5C554D] hover:text-[#1A1714]'
+                  }`}
+                >
+                  Свой текст или пусто
+                </button>
+              </div>
             </div>
-            <div>
-              <label className={labelClass}>Альтернативный текст (alt)</label>
-              <input
-                type="text"
-                value={editing.alt}
-                onChange={(e) => setEditing({ ...editing, alt: e.target.value })}
-                placeholder="Оставьте пустым — скопируется из подписи"
-                className={fieldClass}
-                maxLength={240}
-              />
-            </div>
+
+            {editingCaptionMode === 'media' ? (
+              <div className="rounded-lg border border-[#EFEAE2] bg-[#FAF8F4] px-3 py-2.5">
+                <p className="text-sm font-medium text-[#1A1714]">
+                  {editingMediaTitle || 'Название изображения не задано'}
+                </p>
+                <p className="mt-1 text-[11px] leading-relaxed text-[#6E665D]">
+                  Используется название файла из медиатеки. Если переименовать его там, подпись
+                  обновится здесь автоматически.
+                </p>
+              </div>
+            ) : (
+              <div>
+                <div className="mb-1.5 flex items-center justify-between gap-2">
+                  <label className="text-xs font-medium text-[#6E665D]">
+                    Оставьте поле пустым, чтобы показывать фото без подписи
+                  </label>
+                  {editing.caption.trim() && (
+                    <button
+                      type="button"
+                      onClick={() => setEditing({ ...editing, caption: '' })}
+                      className="whitespace-nowrap text-xs font-medium text-[#B86005] underline decoration-[#B86005]/40 underline-offset-4 hover:text-[#E37A09]"
+                    >
+                      Убрать подпись
+                    </button>
+                  )}
+                </div>
+                <input
+                  type="text"
+                  value={editing.caption}
+                  onChange={(e) => setEditing({ ...editing, caption: e.target.value })}
+                  placeholder="Введите свою подпись или оставьте пустым"
+                  data-testid="gallery-custom-caption-input"
+                  className={fieldClass}
+                  maxLength={240}
+                />
+              </div>
+            )}
+          </div>
+
+          <div>
+            <label className={labelClass}>Альтернативный текст (alt)</label>
+            <input
+              type="text"
+              value={editing.alt}
+              onChange={(e) => setEditing({ ...editing, alt: e.target.value })}
+              placeholder="Оставьте пустым — скопируется из подписи"
+              className={fieldClass}
+              maxLength={240}
+            />
           </div>
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -951,68 +1068,151 @@ export function GalleryTab({ onStatus, onFooterActionChange }: AdminTabProps) {
         </form>
       )}
 
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-        {content.galleryItems.map((item, index) => (
-          <div
-            key={item.id}
-            data-testid={`gallery-admin-card-${index}`}
-            className="flex flex-col overflow-hidden rounded-xl border border-[#E5DFD5] bg-white"
-          >
-            <div className="relative h-32 w-full bg-[#F3ECE4]">
-              <img
-                src={item.src}
-                alt={item.alt}
-                referrerPolicy="no-referrer"
-                className={`h-full w-full ${
-                  item.aspect === 'square' ? 'object-contain p-1.5' : 'object-cover'
-                }`}
-              />
-              <span className="absolute left-2 top-2 rounded bg-[#1A1714]/75 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-white">
-                #{index + 1}
-              </span>
-            </div>
-            <div className="flex flex-1 flex-col justify-between p-3">
-              <p
-                className={`line-clamp-2 text-xs font-medium ${
-                  item.caption.trim() ? 'text-[#1A1714]' : 'italic text-[#9A9187]'
-                }`}
+      {content.galleryItems.length > 6 && (
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <span className="text-xs tabular-nums text-[#6E665D]">
+            Всего в галерее:{' '}
+            <strong className="font-semibold text-[#1A1714]">{content.galleryItems.length}</strong>
+          </span>
+          <div className="relative w-full sm:w-64">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#8E867C]" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Поиск по подписи или файлу…"
+              className="w-full rounded-lg border border-[#D8D0C5] bg-white py-1.5 pl-8 pr-8 text-xs text-[#1A1714] placeholder:text-[#9A9187] focus:border-[#E37A09] focus:outline-none"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                aria-label="Сбросить поиск"
+                className="absolute right-2 top-1/2 -translate-y-1/2 text-[#9A9187] hover:text-[#1A1714]"
               >
-                {item.caption.trim() || 'Без подписи'}
-              </p>
-              <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-[#EFECE6] pt-2.5">
-                <ReorderButtons
-                  isFirst={index === 0}
-                  isLast={index === content.galleryItems.length - 1}
-                  disabled={reordering}
-                  itemLabel={`фото #${index + 1}`}
-                  onMovePrev={() => handleMove(index, -1)}
-                  onMoveNext={() => handleMove(index, 1)}
-                />
-                <div className="flex items-center gap-1.5">
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {indexedItems.length === 0 ? (
+        <p className="rounded-xl border border-dashed border-[#D8D0C5] bg-white py-10 text-center text-xs text-[#6E665D]">
+          {searchQuery.trim()
+            ? `По запросу «${searchQuery.trim()}» фотографий не найдено.`
+            : 'В галерее пока нет изображений.'}
+        </p>
+      ) : (
+        <>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {visibleEntries.map(({ item, originalIndex, resolvedCaption }) => {
+              const usesMediaLabel = item.captionMode === 'media';
+              return (
+                <div
+                  key={item.id}
+                  data-testid={`gallery-admin-card-${originalIndex}`}
+                  className="flex flex-col overflow-hidden rounded-xl border border-[#E5DFD5] bg-white"
+                >
+                  <div className="relative h-32 w-full bg-[#F3ECE4]">
+                    <img
+                      src={item.src}
+                      alt={item.alt || resolvedCaption || item.kind}
+                      loading="lazy"
+                      decoding="async"
+                      referrerPolicy="no-referrer"
+                      className={`h-full w-full ${
+                        item.aspect === 'square' ? 'object-contain p-1.5' : 'object-cover'
+                      }`}
+                    />
+                    <span className="absolute left-2 top-2 rounded bg-[#1A1714]/75 px-1.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums text-white">
+                      #{originalIndex + 1}
+                    </span>
+                  </div>
+                  <div className="flex flex-1 flex-col justify-between p-3">
+                    <div>
+                      <p
+                        className={`line-clamp-2 text-xs font-medium ${
+                          resolvedCaption ? 'text-[#1A1714]' : 'italic text-[#9A9187]'
+                        }`}
+                      >
+                        {resolvedCaption || 'Без подписи'}
+                      </p>
+                      {usesMediaLabel && (
+                        <p className="mt-1 text-[11px] text-[#7A7269]">из медиатеки</p>
+                      )}
+                    </div>
+                    <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-[#EFECE6] pt-2.5">
+                      <ReorderButtons
+                        isFirst={originalIndex === 0}
+                        isLast={originalIndex === content.galleryItems.length - 1}
+                        disabled={reordering || Boolean(searchQuery.trim())}
+                        itemLabel={`фото #${originalIndex + 1}`}
+                        onMovePrev={() => handleMove(originalIndex, -1)}
+                        onMoveNext={() => handleMove(originalIndex, 1)}
+                      />
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setEditing({
+                              ...item,
+                              captionMode: item.captionMode ?? 'custom',
+                            })
+                          }
+                          className="rounded-lg border border-[#D8D0C5] px-2.5 py-1 text-xs font-semibold text-[#1A1714] hover:bg-[#F3EFE8]"
+                        >
+                          Изменить
+                        </button>
+                        <ConfirmDeleteButton
+                          onConfirm={async () => {
+                            try {
+                              await deleteGalleryItem(item.id);
+                              if (editing?.id === item.id) setEditing(null);
+                              onStatus('success', 'Изображение удалено из галереи.');
+                            } catch (err) {
+                              onStatus(
+                                'error',
+                                err instanceof Error ? err.message : 'Ошибка удаления.',
+                              );
+                            }
+                          }}
+                        />
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          {remainingCount > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E5DFD5] bg-white px-4 py-3">
+              <span className="text-xs tabular-nums text-[#6E665D]">
+                Показано {visibleEntries.length} из {indexedItems.length}
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setVisibleLimit((prev) => prev + ADMIN_GALLERY_BATCH_SIZE)}
+                  className="inline-flex min-h-9 items-center whitespace-nowrap rounded-lg border border-[#1A1714] bg-white px-3.5 py-1.5 text-xs font-semibold text-[#1A1714] transition-colors hover:bg-[#1A1714] hover:text-white"
+                >
+                  Показать ещё {Math.min(ADMIN_GALLERY_BATCH_SIZE, remainingCount)}
+                </button>
+                {remainingCount > ADMIN_GALLERY_BATCH_SIZE && (
                   <button
                     type="button"
-                    onClick={() => setEditing(item)}
-                    className="rounded-lg border border-[#D8D0C5] px-2.5 py-1 text-xs font-semibold text-[#1A1714] hover:bg-[#F3EFE8]"
+                    onClick={() => setVisibleLimit(indexedItems.length)}
+                    className="inline-flex min-h-9 items-center whitespace-nowrap rounded-lg border border-[#D8D0C5] bg-white px-3 py-1.5 text-xs font-medium text-[#5C554D] transition-colors hover:bg-[#F3EFE8] hover:text-[#1A1714]"
                   >
-                    Изменить
+                    Показать все ({indexedItems.length})
                   </button>
-                  <ConfirmDeleteButton
-                    onConfirm={async () => {
-                      try {
-                        await deleteGalleryItem(item.id);
-                        if (editing?.id === item.id) setEditing(null);
-                        onStatus('success', 'Изображение удалено из галереи.');
-                      } catch (err) {
-                        onStatus('error', err instanceof Error ? err.message : 'Ошибка удаления.');
-                      }
-                    }}
-                  />
-                </div>
+                )}
               </div>
             </div>
-          </div>
-        ))}
-      </div>
+          )}
+        </>
+      )}
     </div>
   );
 }
@@ -1023,6 +1223,7 @@ export function FaqTab({ onStatus, onFooterActionChange }: AdminTabProps) {
   const [saving, setSaving] = useState(false);
   const [reordering, setReordering] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const editFormRef = useScrollIntoViewOnOpen(Boolean(editing));
 
   const handleCancelEdit = useCallback(() => setEditing(null), []);
 
@@ -1120,9 +1321,10 @@ export function FaqTab({ onStatus, onFooterActionChange }: AdminTabProps) {
 
       {editing && (
         <form
+          ref={editFormRef}
           id="admin-faq-form"
           onSubmit={handleSave}
-          className="space-y-4 rounded-xl border-2 border-[#E37A09]/40 bg-[#FFFDF9] p-5"
+          className="space-y-4 rounded-xl border-2 border-[#E37A09]/45 bg-[#FFFDF9] p-5"
         >
           <div>
             <label className={labelClass}>Вопрос</label>

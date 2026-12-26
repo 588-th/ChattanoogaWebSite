@@ -1203,6 +1203,19 @@ export function createApiApp(db: ClubDatabase, options: ServerOptions = {}) {
     }
 
     const url = `/uploads/${filename}`;
+    const rawOriginalName = typeof req.body?.originalName === 'string' ? req.body.originalName : '';
+    const cleanInitialLabel = rawOriginalName
+      .replace(/[\u0000-\u001F\u007F]/g, '')
+      .trim()
+      .replace(/\.[a-z0-9]{2,5}$/i, '')
+      .replace(/_+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 160);
+    if (cleanInitialLabel) {
+      db.setMediaLabel(url, cleanInitialLabel);
+    }
+
     const origKb = Math.max(1, Math.round(finalImage.originalBytes / 1024));
     const finalKb = Math.max(1, Math.round(finalImage.optimizedBytes / 1024));
     const savedPct =
@@ -1218,6 +1231,7 @@ export function createApiApp(db: ClubDatabase, options: ServerOptions = {}) {
     res.status(201).json({
       url,
       filename,
+      label: cleanInitialLabel || filename,
       originalBytes: finalImage.originalBytes,
       optimizedBytes: finalImage.optimizedBytes,
       width: finalImage.width,
@@ -1226,9 +1240,10 @@ export function createApiApp(db: ClubDatabase, options: ServerOptions = {}) {
     });
   });
 
-  // ── Admin Media Library (uploaded files + bundled club images, manual cleanup only) ─
+  // ── Admin Media Library (unified club media library, manual cleanup only) ──
   function buildMediaLibraryPayload() {
     const snapshot = db.getFullContent();
+    const customLabels = snapshot.mediaLabels ?? db.getMediaLabels();
     const usageMap = new Map<string, Set<string>>();
     const addUsage = (rawUrl: string, where: string) => {
       const normalized = (rawUrl ?? '').trim();
@@ -1259,7 +1274,7 @@ export function createApiApp(db: ClubDatabase, options: ServerOptions = {}) {
     const uploadedItems = listSafeUploadedFiles(uploadsDir).map((file) => ({
       id: file.filename,
       url: file.url,
-      label: file.filename,
+      label: customLabels[file.url] || file.filename,
       source: 'upload' as const,
       format: file.format,
       bytes: file.bytes,
@@ -1286,7 +1301,7 @@ export function createApiApp(db: ClubDatabase, options: ServerOptions = {}) {
       return {
         id: preset.src,
         url: preset.src,
-        label: preset.label,
+        label: customLabels[preset.src] || preset.label,
         source: 'builtin' as const,
         format: extMatch ? extMatch[1].toLowerCase() : 'img',
         bytes,
@@ -1305,6 +1320,50 @@ export function createApiApp(db: ClubDatabase, options: ServerOptions = {}) {
 
   app.get('/api/admin/media', requireAdmin, (_req, res) => {
     res.json(buildMediaLibraryPayload());
+  });
+
+  app.patch('/api/admin/media/label', requireAdmin, (req, res) => {
+    const rawUrl = typeof req.body?.url === 'string' ? req.body.url.trim() : '';
+    const rawLabel = typeof req.body?.label === 'string' ? req.body.label : '';
+    const cleanLabel = rawLabel.replace(/[\u0000-\u001F\u007F]/g, '').trim();
+
+    if (
+      !rawUrl ||
+      rawUrl.includes('..') ||
+      !/^\/(?:uploads|assets)\/[a-zA-Z0-9/_.-]+$/.test(rawUrl)
+    ) {
+      res.status(400).json({ error: 'Некорректный адрес изображения.' });
+      return;
+    }
+
+    if (!cleanLabel) {
+      res.status(400).json({ error: 'Название изображения не может быть пустым.' });
+      return;
+    }
+
+    if (cleanLabel.length > 160) {
+      res.status(400).json({ error: 'Название изображения не должно превышать 160 символов.' });
+      return;
+    }
+
+    const currentPayload = buildMediaLibraryPayload();
+    const existingItem = currentPayload.items.find((item) => item.url === rawUrl);
+    if (!existingItem) {
+      res.status(404).json({ error: 'Изображение не найдено в медиатеке.' });
+      return;
+    }
+
+    db.setMediaLabel(rawUrl, cleanLabel);
+    const updatedPayload = buildMediaLibraryPayload();
+    const updatedItem = updatedPayload.items.find((item) => item.url === rawUrl);
+    logActorAction(
+      res,
+      'media.rename',
+      'Медиа',
+      `Переименовано изображение: «${existingItem.label}» → «${updatedItem?.label ?? cleanLabel}»`,
+      existingItem.id,
+    );
+    res.json({ ok: true, content: db.getFullContent(), ...updatedPayload });
   });
 
   app.delete('/api/admin/media/:filename', requireAdmin, (req, res) => {
@@ -1329,6 +1388,8 @@ export function createApiApp(db: ClubDatabase, options: ServerOptions = {}) {
       res.status(500).json({ error: 'Не удалось удалить файл с диска.' });
       return;
     }
+
+    db.deleteMediaLabel(`/uploads/${filename}`);
 
     logActorAction(
       res,

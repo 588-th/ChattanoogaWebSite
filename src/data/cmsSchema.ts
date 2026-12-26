@@ -204,11 +204,14 @@ export interface ClubEventRecord {
   order: number;
 }
 
+export type GalleryCaptionMode = 'media' | 'custom';
+
 export interface GalleryItemRecord {
   id: string;
   src: string;
   alt: string;
   caption: string;
+  captionMode?: GalleryCaptionMode;
   kind: 'Фотография клуба' | 'Фирменная иллюстрация';
   aspect: 'wide' | 'square';
   order: number;
@@ -242,6 +245,7 @@ export interface SiteContentSnapshot {
   galleryItems: GalleryItemRecord[];
   faqItems: FaqItemRecord[];
   socialLinks: SocialLinkRecord[];
+  mediaLabels?: Record<string, string>;
 }
 
 export const CLUB_MEDIA_PRESETS: ReadonlyArray<{ src: string; label: string }> = [
@@ -267,6 +271,39 @@ export const CLUB_MEDIA_PRESETS: ReadonlyArray<{ src: string; label: string }> =
   { src: '/assets/LogoBlack.svg', label: 'Логотип клуба (чёрный SVG)' },
   { src: '/assets/aistudio/logo_69f5e109.jpg', label: 'Логотип клуба (старый JPG)' },
 ];
+
+const CLUB_MEDIA_PRESET_LABELS = new Map<string, string>(
+  CLUB_MEDIA_PRESETS.map((preset) => [preset.src, preset.label]),
+);
+
+export function getDefaultMediaLabel(url: string): string {
+  const trimmed = (url ?? '').trim();
+  if (!trimmed) return '';
+  const presetLabel = CLUB_MEDIA_PRESET_LABELS.get(trimmed);
+  if (presetLabel) return presetLabel;
+  const cleanPath = trimmed.split('?')[0].split('#')[0];
+  const lastSegment = cleanPath.slice(cleanPath.lastIndexOf('/') + 1);
+  if (!lastSegment) return trimmed;
+  return lastSegment.replace(/\.[a-z0-9]{2,5}$/i, '') || lastSegment;
+}
+
+export function resolveMediaLabel(url: string, mediaLabels?: Record<string, string>): string {
+  const trimmed = (url ?? '').trim();
+  if (!trimmed) return '';
+  const custom = mediaLabels?.[trimmed]?.trim();
+  if (custom) return custom;
+  return getDefaultMediaLabel(trimmed);
+}
+
+export function resolveGalleryCaption(
+  item: Pick<GalleryItemRecord, 'src' | 'caption' | 'captionMode'>,
+  mediaLabels?: Record<string, string>,
+): string {
+  if (item.captionMode === 'media') {
+    return resolveMediaLabel(item.src, mediaLabels);
+  }
+  return (item.caption ?? '').trim();
+}
 
 export function buildDefaultVenueMapUrl(address: string, city = 'Пермь'): string {
   const query = `${city}, ${address.trim()}`.trim();
@@ -526,6 +563,7 @@ export const DEFAULT_GALLERY_ITEMS: GalleryItemRecord[] = GALLERY_ITEMS.map((g, 
   src: g.src,
   alt: g.alt,
   caption: g.caption,
+  captionMode: 'custom',
   kind: g.kind,
   aspect: g.aspect,
   order: index,
@@ -858,6 +896,9 @@ export function validateGalleryItem(item: unknown): ValidationResult {
   if (!isStringWithin(g.caption ?? '', 300)) {
     return { ok: false, error: 'Слишком длинная подпись к фото.' };
   }
+  if (g.captionMode !== undefined && g.captionMode !== 'media' && g.captionMode !== 'custom') {
+    return { ok: false, error: 'Некорректный режим подписи изображения.' };
+  }
   if (g.kind !== 'Фотография клуба' && g.kind !== 'Фирменная иллюстрация') {
     return { ok: false, error: 'Укажите категорию изображения.' };
   }
@@ -1081,6 +1122,7 @@ export function validateFullContentSnapshot(
       galleryItems: payload.galleryItems.map((g, i) => ({
         ...g,
         caption: g.caption ?? '',
+        captionMode: g.captionMode === 'media' ? 'media' : 'custom',
         order: typeof g.order === 'number' ? g.order : i,
       })),
       faqItems: payload.faqItems.map((f, i) => ({

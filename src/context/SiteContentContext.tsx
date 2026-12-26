@@ -130,8 +130,9 @@ interface SiteContentContextValue {
   upsertSocialLink: (item: SocialLinkRecord) => Promise<void>;
   deleteSocialLink: (id: string) => Promise<void>;
   reorderItems: (collection: ReorderCollectionKey, orderedIds: string[]) => Promise<void>;
-  uploadMediaFile: (dataUrl: string) => Promise<UploadMediaResult>;
+  uploadMediaFile: (dataUrl: string, originalName?: string) => Promise<UploadMediaResult>;
   fetchMediaLibrary: () => Promise<MediaLibraryResponse>;
+  renameMediaFile: (url: string, label: string) => Promise<MediaLibraryResponse>;
   deleteMediaFile: (filename: string) => Promise<MediaLibraryResponse>;
   exportBackup: () => Promise<SiteBackupPayload>;
   restoreBackup: (payload: unknown) => Promise<void>;
@@ -612,10 +613,20 @@ export function SiteContentProvider({ children }: { children: ReactNode }) {
   );
 
   const uploadMediaFile = useCallback(
-    async (dataUrl: string): Promise<UploadMediaResult> => {
+    async (dataUrl: string, originalName?: string): Promise<UploadMediaResult> => {
       const token = requireToken();
       const api = await loadAdminApi();
-      return api.uploadMediaApi(dataUrl, token);
+      const res = await api.uploadMediaApi(dataUrl, token, originalName);
+      if (res.url && res.label) {
+        setContent((prev) => ({
+          ...prev,
+          mediaLabels: {
+            ...(prev.mediaLabels ?? {}),
+            [res.url]: res.label!,
+          },
+        }));
+      }
+      return res;
     },
     [requireToken],
   );
@@ -625,6 +636,23 @@ export function SiteContentProvider({ children }: { children: ReactNode }) {
     const api = await loadAdminApi();
     return api.fetchMediaLibraryApi(token);
   }, [requireToken]);
+
+  const renameMediaFile = useCallback(
+    async (url: string, label: string): Promise<MediaLibraryResponse> => {
+      const token = requireToken();
+      const api = await loadAdminApi();
+      const res = await api.renameMediaFileApi(url, label, token);
+      if (res.content) {
+        setContent(res.content);
+      }
+      return {
+        items: res.items,
+        totalUploadedBytes: res.totalUploadedBytes,
+        uploadedCount: res.uploadedCount,
+      };
+    },
+    [requireToken],
+  );
 
   const deleteMediaFile = useCallback(
     async (filename: string): Promise<MediaLibraryResponse> => {
@@ -735,6 +763,7 @@ export function SiteContentProvider({ children }: { children: ReactNode }) {
       reorderItems,
       uploadMediaFile,
       fetchMediaLibrary,
+      renameMediaFile,
       deleteMediaFile,
       exportBackup,
       restoreBackup,
@@ -788,6 +817,7 @@ export function SiteContentProvider({ children }: { children: ReactNode }) {
       reorderItems,
       uploadMediaFile,
       fetchMediaLibrary,
+      renameMediaFile,
       deleteMediaFile,
       exportBackup,
       restoreBackup,

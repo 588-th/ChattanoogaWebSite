@@ -5,8 +5,11 @@ import {
   Copy,
   Image as ImageIcon,
   Loader2,
+  Pencil,
   RefreshCw,
+  Search,
   Upload,
+  X,
 } from 'lucide-react';
 import { useSiteContent } from '../../context/SiteContentContext';
 import type { MediaLibraryItem } from '../../services/apiService';
@@ -17,7 +20,9 @@ import {
   type AdminTabProps,
 } from './AdminSharedControls';
 
-type MediaFilter = 'all' | 'upload' | 'builtin' | 'unused';
+type MediaFilter = 'all' | 'unused';
+
+const MEDIA_BATCH_SIZE = 24;
 
 function formatMediaDate(iso: string | null): string | null {
   if (!iso) return null;
@@ -33,15 +38,20 @@ function formatMediaDate(iso: string | null): string | null {
 }
 
 export function MediaLibraryTab({ onStatus, onFooterActionChange }: AdminTabProps) {
-  const { fetchMediaLibrary, uploadMediaFile, deleteMediaFile } = useSiteContent();
+  const { fetchMediaLibrary, uploadMediaFile, renameMediaFile, deleteMediaFile } =
+    useSiteContent();
   const [items, setItems] = useState<MediaLibraryItem[]>([]);
-  const [uploadedCount, setUploadedCount] = useState(0);
-  const [totalUploadedBytes, setTotalUploadedBytes] = useState(0);
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
   const [busyFile, setBusyFile] = useState<string | null>(null);
   const [filter, setFilter] = useState<MediaFilter>('all');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [visibleLimit, setVisibleLimit] = useState(MEDIA_BATCH_SIZE);
+  const [isDragging, setIsDragging] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [renamingUrl, setRenamingUrl] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState('');
+  const [savingRename, setSavingRename] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -54,8 +64,6 @@ export function MediaLibraryTab({ onStatus, onFooterActionChange }: AdminTabProp
       try {
         const res = await fetchMediaLibrary();
         setItems(res.items);
-        setUploadedCount(res.uploadedCount);
-        setTotalUploadedBytes(res.totalUploadedBytes);
       } catch (err) {
         onStatus(
           'error',
@@ -72,9 +80,11 @@ export function MediaLibraryTab({ onStatus, onFooterActionChange }: AdminTabProp
     void loadMedia();
   }, [loadMedia]);
 
-  const handleUploadFiles = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const fileList = e.target.files ? Array.from(e.target.files) : [];
-    e.target.value = '';
+  useEffect(() => {
+    setVisibleLimit(MEDIA_BATCH_SIZE);
+  }, [filter, searchQuery]);
+
+  const processUploadedFiles = async (fileList: File[]) => {
     if (fileList.length === 0) return;
 
     setUploading(true);
@@ -85,7 +95,7 @@ export function MediaLibraryTab({ onStatus, onFooterActionChange }: AdminTabProp
       for (const file of fileList) {
         try {
           const prepared = await prepareImageDataUrl(file);
-          await uploadMediaFile(prepared.dataUrl);
+          await uploadMediaFile(prepared.dataUrl, file.name);
           successCount += 1;
         } catch (err) {
           const reason = err instanceof Error ? err.message : 'Ошибка загрузки';
@@ -99,8 +109,8 @@ export function MediaLibraryTab({ onStatus, onFooterActionChange }: AdminTabProp
         onStatus(
           'success',
           successCount === 1
-            ? 'Файл загружен и добавлен в медиатеку.'
-            : `Загружено файлов в медиатеку: ${successCount}.`,
+            ? 'Изображение добавлено в медиатеку.'
+            : `Добавлено изображений в медиатеку: ${successCount}.`,
         );
       } else if (successCount > 0 && errors.length > 0) {
         onStatus(
@@ -115,14 +125,68 @@ export function MediaLibraryTab({ onStatus, onFooterActionChange }: AdminTabProp
     }
   };
 
+  const handleUploadFiles = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const fileList = e.target.files ? Array.from(e.target.files) : [];
+    e.target.value = '';
+    await processUploadedFiles(fileList);
+  };
+
+  const handleDropFiles = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setIsDragging(false);
+    if (uploading) return;
+    const files = Array.from(e.dataTransfer.files ?? []);
+    if (files.length > 0) {
+      void processUploadedFiles(files);
+    }
+  };
+
+  const startRename = (item: MediaLibraryItem) => {
+    setRenamingUrl(item.url);
+    setRenameDraft(item.label);
+  };
+
+  const cancelRename = () => {
+    setRenamingUrl(null);
+    setRenameDraft('');
+  };
+
+  const commitRename = async (item: MediaLibraryItem) => {
+    const trimmed = renameDraft.trim();
+    if (!trimmed) {
+      onStatus('error', 'Название изображения не может быть пустым.');
+      return;
+    }
+    if (trimmed === item.label) {
+      cancelRename();
+      return;
+    }
+
+    setSavingRename(true);
+    try {
+      const res = await renameMediaFile(item.url, trimmed);
+      setItems(res.items);
+      cancelRename();
+      onStatus('success', `Название изменено на «${trimmed}».`);
+    } catch (err) {
+      onStatus(
+        'error',
+        err instanceof Error ? err.message : 'Не удалось изменить название изображения.',
+      );
+    } finally {
+      setSavingRename(false);
+    }
+  };
+
   const handleDelete = async (item: MediaLibraryItem) => {
     setBusyFile(item.id);
     try {
       const res = await deleteMediaFile(item.id);
       setItems(res.items);
-      setUploadedCount(res.uploadedCount);
-      setTotalUploadedBytes(res.totalUploadedBytes);
-      onStatus('success', `Файл ${item.label} удалён из медиатеки.`);
+      if (renamingUrl === item.url) {
+        cancelRename();
+      }
+      onStatus('success', `Изображение «${item.label}» удалено из медиатеки.`);
     } catch (err) {
       onStatus(
         'error',
@@ -146,56 +210,78 @@ export function MediaLibraryTab({ onStatus, onFooterActionChange }: AdminTabProp
   };
 
   const counts = useMemo(() => {
-    let builtin = 0;
     let unused = 0;
     for (const item of items) {
-      if (item.source === 'builtin') builtin += 1;
       if (item.usedIn.length === 0) unused += 1;
     }
     return {
       all: items.length,
-      upload: uploadedCount,
-      builtin,
       unused,
     };
-  }, [items, uploadedCount]);
+  }, [items]);
 
   const filteredItems = useMemo(() => {
-    if (filter === 'upload') return items.filter((i) => i.source === 'upload');
-    if (filter === 'builtin') return items.filter((i) => i.source === 'builtin');
-    if (filter === 'unused') return items.filter((i) => i.usedIn.length === 0);
-    return items;
-  }, [items, filter]);
+    const base =
+      filter === 'unused' ? items.filter((i) => i.usedIn.length === 0) : items;
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return base;
+    return base.filter(
+      (i) =>
+        i.label.toLowerCase().includes(q) ||
+        i.url.toLowerCase().includes(q) ||
+        i.usedIn.some((u) => u.toLowerCase().includes(q)),
+    );
+  }, [items, filter, searchQuery]);
+
+  const visibleItems = useMemo(
+    () => filteredItems.slice(0, visibleLimit),
+    [filteredItems, visibleLimit],
+  );
+  const remainingCount = Math.max(0, filteredItems.length - visibleItems.length);
 
   const filterButtons: Array<{ key: MediaFilter; label: string; count: number }> = [
-    { key: 'all', label: 'Все', count: counts.all },
-    { key: 'upload', label: 'Загруженные с ПК', count: counts.upload },
-    { key: 'builtin', label: 'Встроенные', count: counts.builtin },
+    { key: 'all', label: 'Все изображения', count: counts.all },
     { key: 'unused', label: 'Неиспользуемые', count: counts.unused },
   ];
 
   return (
     <div className="space-y-5" data-testid="admin-media-library-tab">
-      {/* Header & upload action */}
-      <div className="flex flex-wrap items-start justify-between gap-4 rounded-xl border border-[#E5DFD5] bg-white p-4 sm:p-5">
+      {/* Header & upload dropzone */}
+      <div
+        onDragOver={(e) => {
+          e.preventDefault();
+          if (!isDragging) setIsDragging(true);
+        }}
+        onDragLeave={(e) => {
+          if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+          setIsDragging(false);
+        }}
+        onDrop={handleDropFiles}
+        className={`flex flex-wrap items-start justify-between gap-4 rounded-xl border p-4 transition-colors sm:p-5 ${
+          isDragging
+            ? 'border-dashed border-[#E37A09] bg-[#FFF4E6]'
+            : 'border-[#E5DFD5] bg-white'
+        }`}
+      >
         <div className="min-w-0 flex-1">
           <h3 className="font-display text-lg font-bold text-[#1A1714]">
-            Медиатека клуба
+            {isDragging ? 'Отпустите файлы для загрузки в медиатеку' : 'Библиотека изображений'}
           </h3>
           <p className="mt-1 text-xs leading-relaxed text-[#5C554D]">
-            Здесь хранятся все встроенные фотографии и изображения, загруженные с компьютера
-            (JPG, PNG, WebP и SVG). Новые загрузки из любых разделов автоматически попадают сюда.
-            Чистка медиатеки выполняется только вручную.
+            Единая медиатека сайта: перетащите сюда фото (JPG, PNG, WebP, SVG) или загрузите с
+            компьютера. Название любого изображения можно изменить — оно автоматически подставится
+            в галерее, если для кадра не задана своя подпись.
           </p>
           <div className="mt-3 flex flex-wrap items-center gap-x-5 gap-y-1 text-xs text-[#6E665D]">
             <span>
-              Всего файлов:{' '}
-              <strong className="font-semibold text-[#1A1714]">{counts.all}</strong>
+              Всего изображений:{' '}
+              <strong className="font-semibold tabular-nums text-[#1A1714]">{counts.all}</strong>
             </span>
             <span>
-              Загружено с ПК:{' '}
-              <strong className="font-semibold text-[#1A1714]">{uploadedCount}</strong>
-              {totalUploadedBytes > 0 && ` (${formatBytesShort(totalUploadedBytes)})`}
+              Не используются на сайте:{' '}
+              <strong className="font-semibold tabular-nums text-[#1A1714]">
+                {counts.unused}
+              </strong>
             </span>
           </div>
         </div>
@@ -225,45 +311,68 @@ export function MediaLibraryTab({ onStatus, onFooterActionChange }: AdminTabProp
             disabled={uploading}
             onClick={() => fileInputRef.current?.click()}
             data-testid="media-library-upload-btn"
-            className="inline-flex min-h-10 items-center gap-2 rounded-lg bg-[#E37A09] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#B86005] disabled:opacity-50"
+            className="inline-flex min-h-10 items-center gap-2 whitespace-nowrap rounded-lg bg-[#E37A09] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#B86005] disabled:opacity-50"
           >
             {uploading ? (
               <Loader2 className="h-4 w-4 animate-spin" />
             ) : (
               <Upload className="h-4 w-4" />
             )}
-            {uploading ? 'Загрузка…' : 'Загрузить с ПК'}
+            {uploading ? 'Загрузка…' : 'Загрузить фото'}
           </button>
         </div>
       </div>
 
-      {/* Filter bar */}
-      <div className="flex flex-wrap items-center gap-1.5">
-        {filterButtons.map((btn) => {
-          const active = filter === btn.key;
-          return (
-            <button
-              key={btn.key}
-              type="button"
-              onClick={() => setFilter(btn.key)}
-              data-testid={`media-filter-${btn.key}`}
-              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors ${
-                active
-                  ? 'border-[#1A1714] bg-[#1A1714] text-white'
-                  : 'border-[#D8D0C5] bg-white text-[#5C554D] hover:border-[#1A1714] hover:text-[#1A1714]'
-              }`}
-            >
-              <span>{btn.label}</span>
-              <span
-                className={`text-[11px] ${
-                  active ? 'text-[#F29F3D]' : 'text-[#8E867C]'
+      {/* Filter & search bar */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {filterButtons.map((btn) => {
+            const active = filter === btn.key;
+            return (
+              <button
+                key={btn.key}
+                type="button"
+                onClick={() => setFilter(btn.key)}
+                data-testid={`media-filter-${btn.key}`}
+                className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors ${
+                  active
+                    ? 'border-[#1A1714] bg-[#1A1714] text-white'
+                    : 'border-[#D8D0C5] bg-white text-[#5C554D] hover:border-[#1A1714] hover:text-[#1A1714]'
                 }`}
               >
-                {btn.count}
-              </span>
+                <span>{btn.label}</span>
+                <span
+                  className={`text-[11px] tabular-nums ${
+                    active ? 'text-[#F29F3D]' : 'text-[#8E867C]'
+                  }`}
+                >
+                  {btn.count}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="relative w-full sm:w-64">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#8E867C]" />
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Поиск по названию или разделу…"
+            className="w-full rounded-lg border border-[#D8D0C5] bg-white py-1.5 pl-8 pr-8 text-xs text-[#1A1714] placeholder:text-[#9A9187] focus:border-[#E37A09] focus:outline-none"
+          />
+          {searchQuery && (
+            <button
+              type="button"
+              onClick={() => setSearchQuery('')}
+              aria-label="Сбросить поиск"
+              className="absolute right-2 top-1/2 -translate-y-1/2 text-[#9A9187] hover:text-[#1A1714]"
+            >
+              <X className="h-3.5 w-3.5" />
             </button>
-          );
-        })}
+          )}
+        </div>
       </div>
 
       {/* Grid */}
@@ -276,120 +385,202 @@ export function MediaLibraryTab({ onStatus, onFooterActionChange }: AdminTabProp
         <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-[#D8D0C5] bg-white px-6 py-12 text-center">
           <ImageIcon className="h-8 w-8 text-[#B5ACA1]" />
           <p className="mt-3 text-sm font-semibold text-[#1A1714]">
-            В этой категории пока нет изображений
+            {searchQuery.trim()
+              ? `По запросу «${searchQuery.trim()}» ничего не найдено`
+              : filter === 'unused'
+                ? 'Все изображения сейчас используются на сайте'
+                : 'В медиатеке пока нет изображений'}
           </p>
           <p className="mt-1 text-xs text-[#6E665D]">
-            Загрузите файлы с компьютера кнопкой «Загрузить с ПК» или переключите фильтр.
+            Загрузите файлы кнопкой «Загрузить фото» или сбросьте фильтр.
           </p>
         </div>
       ) : (
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {filteredItems.map((item) => {
-            const isSvg = item.url.toLowerCase().endsWith('.svg');
-            const isWhiteLogo = item.url === '/assets/LogoWhite.svg';
-            const isUsed = item.usedIn.length > 0;
-            const dateLabel = formatMediaDate(item.createdAt);
+        <>
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            {visibleItems.map((item) => {
+              const isSvg = item.url.toLowerCase().endsWith('.svg');
+              const isWhiteLogo = item.url === '/assets/LogoWhite.svg';
+              const isUsed = item.usedIn.length > 0;
+              const isRenaming = renamingUrl === item.url;
+              const dateLabel = formatMediaDate(item.createdAt);
+              const metaParts = [
+                item.format.toUpperCase(),
+                item.bytes > 0 ? formatBytesShort(item.bytes) : null,
+                dateLabel,
+              ].filter(Boolean);
 
-            return (
-              <div
-                key={item.id}
-                data-testid={`media-card-${item.id}`}
-                className="flex flex-col overflow-hidden rounded-xl border border-[#E5DFD5] bg-white"
-              >
-                {/* Thumbnail */}
+              return (
                 <div
-                  className={`relative aspect-[16/10] w-full overflow-hidden border-b border-[#EFEAE2] ${
-                    isWhiteLogo ? 'bg-[#201813] p-5' : isSvg ? 'bg-[#F5F1EB] p-5' : 'bg-[#F3EFE8]'
-                  }`}
+                  key={item.id}
+                  data-testid={`media-card-${item.id}`}
+                  className="flex flex-col overflow-hidden rounded-xl border border-[#E5DFD5] bg-white"
                 >
-                  <img
-                    src={item.url}
-                    alt={item.label}
-                    loading="lazy"
-                    referrerPolicy="no-referrer"
-                    className={`h-full w-full ${isSvg ? 'object-contain' : 'object-cover'}`}
-                  />
-                  <div className="absolute left-2.5 top-2.5 flex items-center gap-1.5">
-                    <span className="rounded bg-[#1A1714]/80 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-white backdrop-blur-xs">
-                      {item.format}
-                    </span>
-                    <span
-                      className={`rounded px-2 py-0.5 text-[10px] font-semibold ${
-                        item.source === 'upload'
-                          ? 'bg-[#FFF4E6] text-[#B86005]'
-                          : 'bg-white/90 text-[#4F4840]'
-                      }`}
-                    >
-                      {item.source === 'upload' ? 'С ПК' : 'Встроенный'}
-                    </span>
+                  {/* Clean, unobstructed thumbnail */}
+                  <div
+                    className={`aspect-[16/10] w-full overflow-hidden border-b border-[#EFEAE2] ${
+                      isWhiteLogo ? 'bg-[#201813] p-5' : isSvg ? 'bg-[#F5F1EB] p-5' : 'bg-[#F3EFE8]'
+                    }`}
+                  >
+                    <img
+                      src={item.url}
+                      alt={item.label}
+                      loading="lazy"
+                      decoding="async"
+                      referrerPolicy="no-referrer"
+                      className={`h-full w-full ${isSvg ? 'object-contain' : 'object-cover'}`}
+                    />
                   </div>
-                </div>
 
-                {/* Details */}
-                <div className="flex flex-1 flex-col justify-between gap-3 p-3.5">
-                  <div className="space-y-1.5">
-                    <p className="truncate text-sm font-semibold text-[#1A1714]" title={item.label}>
-                      {item.label}
-                    </p>
-                    <p className="truncate font-mono text-[11px] text-[#7A7269]" title={item.url}>
-                      {item.url}
-                    </p>
-                    <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-[#6E665D]">
-                      {item.bytes > 0 && <span>{formatBytesShort(item.bytes)}</span>}
-                      {dateLabel && <span>{dateLabel}</span>}
+                  {/* Details */}
+                  <div className="flex flex-1 flex-col justify-between gap-3 p-3.5">
+                    <div className="space-y-1.5">
+                      {isRenaming ? (
+                        <form
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            void commitRename(item);
+                          }}
+                          className="flex items-center gap-1.5"
+                        >
+                          <input
+                            type="text"
+                            autoFocus
+                            value={renameDraft}
+                            onChange={(e) => setRenameDraft(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Escape') {
+                                e.preventDefault();
+                                cancelRename();
+                              }
+                            }}
+                            disabled={savingRename}
+                            maxLength={160}
+                            aria-label="Новое название изображения"
+                            data-testid={`media-rename-input-${item.id}`}
+                            className="min-w-0 flex-1 rounded-md border border-[#E37A09] bg-white px-2 py-1 text-xs font-medium text-[#1A1714] focus:outline-none focus:ring-2 focus:ring-[#E37A09]/25"
+                          />
+                          <button
+                            type="submit"
+                            disabled={savingRename}
+                            title="Сохранить название"
+                            aria-label="Сохранить название"
+                            data-testid={`media-rename-save-${item.id}`}
+                            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-[#E37A09] text-white transition-colors hover:bg-[#B86005] disabled:opacity-50"
+                          >
+                            {savingRename ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <Check className="h-3.5 w-3.5" />
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={savingRename}
+                            onClick={cancelRename}
+                            title="Отмена"
+                            aria-label="Отменить переименование"
+                            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-[#D8D0C5] bg-white text-[#5C554D] transition-colors hover:bg-[#F3EFE8] disabled:opacity-50"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
+                        </form>
+                      ) : (
+                        <div className="flex items-start justify-between gap-2">
+                          <p
+                            onDoubleClick={() => startRename(item)}
+                            className="min-w-0 flex-1 truncate text-sm font-semibold text-[#1A1714]"
+                            title={`${item.label} (нажмите на карандаш, чтобы переименовать)`}
+                          >
+                            {item.label}
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() => startRename(item)}
+                            title="Переименовать"
+                            aria-label={`Переименовать «${item.label}»`}
+                            data-testid={`media-rename-btn-${item.id}`}
+                            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-transparent text-[#6E665D] transition-colors hover:border-[#D8D0C5] hover:bg-[#F3EFE8] hover:text-[#1A1714]"
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      )}
+
+                      <p
+                        className="truncate text-[11px] tabular-nums text-[#6E665D]"
+                        title={item.url}
+                      >
+                        {metaParts.join(' · ')}
+                      </p>
+
+                      {isUsed ? (
+                        <div className="rounded-lg bg-[#F5F8F4] px-2.5 py-1.5 text-[11px] leading-snug text-[#275A2D]">
+                          <span className="font-semibold">Используется:</span>{' '}
+                          {item.usedIn.join(', ')}
+                        </div>
+                      ) : (
+                        <p className="text-[11px] text-[#8E867C]">
+                          Сейчас не используется на сайте
+                        </p>
+                      )}
+
+                      {item.deletable && isUsed && (
+                        <p className="flex items-start gap-1 text-[11px] text-[#9A4E04]">
+                          <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />
+                          <span>Если удалить этот файл, изображение пропадёт в указанных блоках.</span>
+                        </p>
+                      )}
                     </div>
 
-                    {isUsed ? (
-                      <div className="rounded-lg bg-[#F5F8F4] px-2.5 py-1.5 text-[11px] leading-snug text-[#275A2D]">
-                        <span className="font-semibold">Используется:</span>{' '}
-                        {item.usedIn.join(', ')}
-                      </div>
-                    ) : (
-                      <p className="text-[11px] text-[#8E867C]">Сейчас не используется на сайте</p>
-                    )}
+                    {/* Actions */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#F0EAE0] pt-2.5">
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyUrl(item)}
+                        className="inline-flex min-h-9 items-center gap-1.5 whitespace-nowrap rounded-lg border border-[#D8D0C5] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#1A1714] transition-colors hover:bg-[#F3EFE8]"
+                      >
+                        {copiedId === item.id ? (
+                          <>
+                            <Check className="h-3.5 w-3.5 text-[#15803D]" />
+                            Скопировано
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="h-3.5 w-3.5 text-[#6E665D]" />
+                            Копировать URL
+                          </>
+                        )}
+                      </button>
 
-                    {item.deletable && isUsed && (
-                      <p className="flex items-start gap-1 text-[11px] text-[#9A4E04]">
-                        <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />
-                        <span>Если удалить этот файл, изображение пропадёт в указанных блоках.</span>
-                      </p>
-                    )}
-                  </div>
-
-                  {/* Actions */}
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#F0EAE0] pt-2.5">
-                    <button
-                      type="button"
-                      onClick={() => void handleCopyUrl(item)}
-                      className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-[#D8D0C5] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#1A1714] transition-colors hover:bg-[#F3EFE8]"
-                    >
-                      {copiedId === item.id ? (
-                        <>
-                          <Check className="h-3.5 w-3.5 text-[#15803D]" />
-                          Скопировано
-                        </>
-                      ) : (
-                        <>
-                          <Copy className="h-3.5 w-3.5 text-[#6E665D]" />
-                          Копировать URL
-                        </>
+                      {item.deletable && (
+                        <ConfirmDeleteButton
+                          disabled={busyFile === item.id}
+                          onConfirm={() => handleDelete(item)}
+                        />
                       )}
-                    </button>
-
-                    {item.deletable ? (
-                      <ConfirmDeleteButton
-                        disabled={busyFile === item.id}
-                        onConfirm={() => handleDelete(item)}
-                      />
-                    ) : (
-                      <span className="text-[11px] text-[#8E867C]">Системный файл</span>
-                    )}
+                    </div>
                   </div>
                 </div>
-              </div>
-            );
-          })}
-        </div>
+              );
+            })}
+          </div>
+
+          {remainingCount > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E5DFD5] bg-white px-4 py-3">
+              <span className="text-xs tabular-nums text-[#6E665D]">
+                Показано {visibleItems.length} из {filteredItems.length}
+              </span>
+              <button
+                type="button"
+                onClick={() => setVisibleLimit((prev) => prev + MEDIA_BATCH_SIZE)}
+                className="inline-flex min-h-9 items-center gap-1.5 whitespace-nowrap rounded-lg border border-[#1A1714] bg-white px-3.5 py-1.5 text-xs font-semibold text-[#1A1714] transition-colors hover:bg-[#1A1714] hover:text-white"
+              >
+                Показать ещё {Math.min(MEDIA_BATCH_SIZE, remainingCount)}
+              </button>
+            </div>
+          )}
+        </>
       )}
     </div>
   );

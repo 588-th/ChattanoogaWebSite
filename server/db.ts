@@ -141,6 +141,9 @@ export interface ClubDatabase {
   upsertSocialLink(item: SocialLinkRecord): void;
   deleteSocialLink(id: string): boolean;
   reorderCollection(collection: ReorderCollectionKey, orderedIds: string[]): void;
+  getMediaLabels(): Record<string, string>;
+  setMediaLabel(url: string, label: string): void;
+  deleteMediaLabel(url: string): void;
   restoreContentSnapshot(snapshot: SiteContentSnapshot): void;
   resetToDefaults(): void;
   hasOwnerUser(): boolean;
@@ -324,9 +327,16 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
       src TEXT NOT NULL,
       alt TEXT NOT NULL,
       caption TEXT NOT NULL,
+      caption_mode TEXT NOT NULL DEFAULT 'custom',
       kind TEXT NOT NULL,
       aspect TEXT NOT NULL DEFAULT 'wide',
       sort_order INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS media_metadata (
+      url TEXT PRIMARY KEY,
+      label TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
 
@@ -460,6 +470,7 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
   ensureColumn('directions', 'is_visible', 'INTEGER NOT NULL DEFAULT 1');
   const addedVenueMapUrl = ensureColumn('venues', 'map_url', "TEXT NOT NULL DEFAULT ''");
   ensureColumn('events', 'is_visible', 'INTEGER NOT NULL DEFAULT 1');
+  ensureColumn('gallery_items', 'caption_mode', "TEXT NOT NULL DEFAULT 'custom'");
   ensureColumn('faq_items', 'is_visible', 'INTEGER NOT NULL DEFAULT 1');
   ensureColumn('audit_logs', 'rollback_payload', "TEXT NOT NULL DEFAULT ''");
   ensureColumn('audit_logs', 'rolled_back_at', 'TEXT');
@@ -633,17 +644,28 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
 
   const upsertGalleryStmt = db.prepare(`
     INSERT INTO gallery_items (
-      id, src, alt, caption, kind, aspect, sort_order, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      id, src, alt, caption, caption_mode, kind, aspect, sort_order, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET
       src = excluded.src,
       alt = excluded.alt,
       caption = excluded.caption,
+      caption_mode = excluded.caption_mode,
       kind = excluded.kind,
       aspect = excluded.aspect,
       sort_order = excluded.sort_order,
       updated_at = excluded.updated_at
   `);
+
+  const selectMediaLabelsStmt = db.prepare(`SELECT url, label FROM media_metadata`);
+  const upsertMediaLabelStmt = db.prepare(`
+    INSERT INTO media_metadata (url, label, updated_at)
+    VALUES (?, ?, ?)
+    ON CONFLICT(url) DO UPDATE SET
+      label = excluded.label,
+      updated_at = excluded.updated_at
+  `);
+  const deleteMediaLabelStmt = db.prepare(`DELETE FROM media_metadata WHERE url = ?`);
 
   const upsertFaqStmt = db.prepare(`
     INSERT INTO faq_items (
@@ -866,11 +888,40 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
       item.src,
       item.alt,
       item.caption,
+      item.captionMode === 'media' ? 'media' : 'custom',
       item.kind,
       item.aspect,
       item.order,
       nowIso(),
     );
+  };
+
+  const getMediaLabels = (): Record<string, string> => {
+    const rows = selectMediaLabelsStmt.all() as Array<{ url: string; label: string }>;
+    const map: Record<string, string> = {};
+    for (const row of rows) {
+      if (row.url && row.label) {
+        map[String(row.url)] = String(row.label);
+      }
+    }
+    return map;
+  };
+
+  const setMediaLabel = (url: string, label: string): void => {
+    const cleanUrl = url.trim();
+    const cleanLabel = label.trim();
+    if (!cleanUrl) return;
+    if (!cleanLabel) {
+      deleteMediaLabelStmt.run(cleanUrl);
+      return;
+    }
+    upsertMediaLabelStmt.run(cleanUrl, cleanLabel, nowIso());
+  };
+
+  const deleteMediaLabel = (url: string): void => {
+    const cleanUrl = url.trim();
+    if (!cleanUrl) return;
+    deleteMediaLabelStmt.run(cleanUrl);
   };
 
   const upsertFaqItem = (item: FaqItemRecord) => {
@@ -937,6 +988,14 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
     for (const g of snapshot.galleryItems) upsertGalleryItem(g);
     for (const f of snapshot.faqItems) upsertFaqItem(f);
     for (const sl of snapshot.socialLinks) upsertSocialLink(sl);
+    if (snapshot.mediaLabels && typeof snapshot.mediaLabels === 'object') {
+      db.prepare('DELETE FROM media_metadata').run();
+      for (const [url, label] of Object.entries(snapshot.mediaLabels)) {
+        if (typeof label === 'string' && label.trim()) {
+          setMediaLabel(url, label);
+        }
+      }
+    }
   });
 
   const seedDefaultsTx = () => {
@@ -1218,6 +1277,7 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
         src: String(r.src),
         alt: String(r.alt),
         caption: String(r.caption),
+        captionMode: (r.caption_mode === 'media' ? 'media' : 'custom') as GalleryItemRecord['captionMode'],
         kind: String(r.kind) as GalleryItemRecord['kind'],
         aspect: String(r.aspect) as GalleryItemRecord['aspect'],
         order: Number(r.sort_order),
@@ -1253,6 +1313,7 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
         galleryItems,
         faqItems,
         socialLinks,
+        mediaLabels: getMediaLabels(),
       };
     },
 
@@ -1294,6 +1355,9 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
     reorderCollection(collection: ReorderCollectionKey, orderedIds: string[]): void {
       reorderTx(collection, orderedIds);
     },
+    getMediaLabels,
+    setMediaLabel,
+    deleteMediaLabel,
     restoreContentSnapshot(snapshot: SiteContentSnapshot): void {
       applySnapshotTx(snapshot);
     },

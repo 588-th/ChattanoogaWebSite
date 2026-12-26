@@ -1,15 +1,51 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { ChevronLeft, ChevronRight, Maximize2, X } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Maximize2, X } from 'lucide-react';
 import { getNextIndex, getPrevIndex } from '../../data/clubData';
+import { resolveGalleryCaption } from '../../data/cmsSchema';
 import { useSiteContent } from '../../context/SiteContentContext';
 import { DecoDivider } from '../common/DecoDivider';
 import { Reveal } from '../common/Reveal';
 
+const MOBILE_INITIAL_COUNT = 3;
+const DESKTOP_INITIAL_COUNT = 7;
+const MOBILE_BATCH_STEP = 6;
+const DESKTOP_BATCH_STEP = 12;
+
+function getInitialIsMobile(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+    return false;
+  }
+  return window.matchMedia('(max-width: 639px)').matches;
+}
+
 export function GallerySection() {
   const { content } = useSiteContent();
-  const { siteConfig, galleryItems } = content;
+  const { siteConfig, galleryItems, mediaLabels } = content;
   const [activeIndex, setActiveIndex] = useState<number | null>(null);
+  const [isMobile, setIsMobile] = useState<boolean>(getInitialIsMobile);
+  const [extraShown, setExtraShown] = useState<number>(0);
   const touchStartRef = useRef<{ x: number; y: number } | null>(null);
+  const sectionRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(max-width: 639px)');
+    const handleChange = (event: MediaQueryListEvent) => setIsMobile(event.matches);
+    setIsMobile(mq.matches);
+    mq.addEventListener('change', handleChange);
+    return () => mq.removeEventListener('change', handleChange);
+  }, []);
+
+  const baseLimit = isMobile ? MOBILE_INITIAL_COUNT : DESKTOP_INITIAL_COUNT;
+  const stepSize = isMobile ? MOBILE_BATCH_STEP : DESKTOP_BATCH_STEP;
+  const visibleLimit = Math.min(galleryItems.length, baseLimit + extraShown);
+
+  const visibleItems = useMemo(
+    () => galleryItems.slice(0, visibleLimit),
+    [galleryItems, visibleLimit],
+  );
+  const remainingCount = Math.max(0, galleryItems.length - visibleItems.length);
+  const isExpanded = extraShown > 0 && galleryItems.length > baseLimit;
 
   const goPrev = useCallback(() => {
     setActiveIndex((prev) =>
@@ -75,10 +111,20 @@ export function GallerySection() {
     }
   };
 
+  const handleCollapse = () => {
+    setExtraShown(0);
+    sectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
   const activeItem = activeIndex !== null ? galleryItems[activeIndex] ?? null : null;
+  const activeCaption = activeItem ? resolveGalleryCaption(activeItem, mediaLabels) : '';
 
   return (
-    <section id="gallery" className="border-b border-[#DFD3C1] bg-[#F5EFE4] py-12 sm:py-20">
+    <section
+      ref={sectionRef}
+      id="gallery"
+      className="border-b border-[#DFD3C1] bg-[#F5EFE4] py-12 sm:py-20"
+    >
       <div className="mx-auto max-w-6xl px-4 sm:px-6 lg:px-8">
         <Reveal>
           <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
@@ -99,12 +145,11 @@ export function GallerySection() {
             data-testid="gallery-grid"
             className="mt-7 grid grid-cols-2 gap-3 sm:mt-9 sm:grid-cols-3 sm:gap-4 lg:grid-cols-4 lg:gap-5"
           >
-            {galleryItems.map((item, index) => {
+            {visibleItems.map((item, index) => {
               const isIllustration = item.aspect === 'square';
               const spanClass =
                 index === 0 ? 'col-span-2 sm:col-span-2 lg:col-span-2' : 'col-span-1';
-              const mobileVisibilityClass = index >= 3 ? 'hidden sm:flex' : 'flex';
-              const captionText = item.caption.trim();
+              const captionText = resolveGalleryCaption(item, mediaLabels);
               const ariaLabel = captionText || item.alt.trim() || item.kind;
 
               return (
@@ -113,7 +158,7 @@ export function GallerySection() {
                   type="button"
                   onClick={() => setActiveIndex(index)}
                   aria-label={`Открыть в полном размере: ${ariaLabel}`}
-                  className={`group flex-col overflow-hidden rounded-2xl border border-[#DFD3C1] bg-[#FBF7F0] p-2 text-left shadow-[0_2px_10px_rgba(35,27,21,0.04)] transition-all duration-200 ease-out hover:-translate-y-0.5 hover:border-[#B85A06] hover:shadow-[0_14px_30px_rgba(35,27,21,0.1)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D97214] sm:p-2.5 ${mobileVisibilityClass} ${spanClass}`}
+                  className={`group flex flex-col overflow-hidden rounded-2xl border border-[#DFD3C1] bg-[#FBF7F0] p-2 text-left shadow-[0_2px_10px_rgba(35,27,21,0.04)] transition-all duration-200 ease-out hover:-translate-y-0.5 hover:border-[#B85A06] hover:shadow-[0_14px_30px_rgba(35,27,21,0.1)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D97214] sm:p-2.5 ${spanClass}`}
                 >
                   <div
                     className={`relative w-full shrink-0 overflow-hidden rounded-xl sm:h-48 lg:h-52 ${
@@ -122,7 +167,7 @@ export function GallerySection() {
                   >
                     <img
                       src={item.src}
-                      alt={item.alt || item.kind}
+                      alt={item.alt || captionText || item.kind}
                       referrerPolicy="no-referrer"
                       loading="lazy"
                       decoding="async"
@@ -155,6 +200,43 @@ export function GallerySection() {
               );
             })}
           </div>
+
+          {(remainingCount > 0 || isExpanded) && (
+            <div className="mt-7 flex flex-col items-center justify-between gap-3 border-t border-[#DFD3C1]/80 pt-5 sm:mt-8 sm:flex-row">
+              <p
+                data-testid="gallery-pagination-counter"
+                className="text-xs font-medium tabular-nums text-[#635548]"
+              >
+                Показано {visibleItems.length} из {galleryItems.length} фото
+              </p>
+
+              <div className="flex flex-wrap items-center justify-center gap-2.5">
+                {remainingCount > 0 && (
+                  <button
+                    type="button"
+                    data-testid="gallery-load-more-btn"
+                    onClick={() => setExtraShown((prev) => prev + stepSize)}
+                    className="inline-flex min-h-10 items-center gap-2 whitespace-nowrap rounded-xl border border-[#231B15] bg-[#231B15] px-5 py-2 text-xs font-semibold text-[#FAF4E8] transition-colors duration-150 hover:border-[#B85A06] hover:bg-[#B85A06] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D97214]"
+                  >
+                    <span>Показать ещё {Math.min(stepSize, remainingCount)}</span>
+                    <ChevronDown className="h-4 w-4" aria-hidden="true" />
+                  </button>
+                )}
+
+                {isExpanded && (
+                  <button
+                    type="button"
+                    data-testid="gallery-collapse-btn"
+                    onClick={handleCollapse}
+                    className="inline-flex min-h-10 items-center gap-1.5 whitespace-nowrap rounded-xl border border-[#CFC0AA] bg-[#FBF7F0] px-4 py-2 text-xs font-semibold text-[#52463B] transition-colors duration-150 hover:border-[#231B15] hover:text-[#231B15] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D97214]"
+                  >
+                    <span>Свернуть</span>
+                    <ChevronUp className="h-4 w-4" aria-hidden="true" />
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
         </Reveal>
       </div>
 
@@ -162,7 +244,7 @@ export function GallerySection() {
         <div
           role="dialog"
           aria-modal="true"
-          aria-label={`Просмотр изображения: ${activeItem.caption.trim() || activeItem.alt.trim() || activeItem.kind}`}
+          aria-label={`Просмотр изображения: ${activeCaption || activeItem.alt.trim() || activeItem.kind}`}
           data-testid="gallery-lightbox"
           onClick={() => setActiveIndex(null)}
           className="fixed inset-0 z-50 flex items-center justify-center bg-[#19120E]/92 p-4 backdrop-blur-xs sm:p-6"
@@ -204,7 +286,7 @@ export function GallerySection() {
 
               <img
                 src={activeItem.src}
-                alt={activeItem.alt || activeItem.kind}
+                alt={activeItem.alt || activeCaption || activeItem.kind}
                 referrerPolicy="no-referrer"
                 className="max-h-[68vh] w-auto max-w-full select-none rounded-lg object-contain"
               />
@@ -219,18 +301,20 @@ export function GallerySection() {
               </button>
             </div>
 
-            {(activeItem.caption.trim() || galleryItems.length > 1) && (
+            {activeCaption ? (
               <div className="flex flex-col gap-1 border-t border-white/12 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:px-6">
-                <p className="text-sm leading-relaxed text-[#EFE6D8]">
-                  {activeItem.caption.trim() || activeItem.alt}
-                </p>
+                <p className="text-sm leading-relaxed text-[#EFE6D8]">{activeCaption}</p>
                 {galleryItems.length > 1 && (
                   <span className="shrink-0 text-[11px] text-[#B9AB99] sm:hidden">
                     Свайпайте влево или вправо
                   </span>
                 )}
               </div>
-            )}
+            ) : galleryItems.length > 1 ? (
+              <div className="border-t border-white/12 px-4 py-2.5 text-center sm:hidden">
+                <span className="text-[11px] text-[#B9AB99]">Свайпайте влево или вправо</span>
+              </div>
+            ) : null}
           </div>
         </div>
       )}

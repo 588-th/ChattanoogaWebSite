@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Check, Copy, Download, RefreshCw } from 'lucide-react';
+import { Check, Copy, Download, RefreshCw, Search, X } from 'lucide-react';
 import { useSiteContent } from '../../context/SiteContentContext';
 import type { ApplicationStatus, IntakeApplicationRecord } from '../../data/cmsSchema';
 import {
@@ -51,11 +51,16 @@ function escapeCsvCell(raw: string): string {
   return `"${safe.replace(/"/g, '""')}"`;
 }
 
-export function ApplicationsTab({ onStatus, onFooterActionChange }: AdminTabProps) {
+export function ApplicationsTab({
+  onStatus,
+  onFooterActionChange,
+  onNewCountChange,
+}: AdminTabProps & { onNewCountChange?: (count: number) => void }) {
   const { fetchApplications, updateApplication, deleteApplication } = useSiteContent();
   const [applications, setApplications] = useState<IntakeApplicationRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState<'all' | ApplicationStatus>('all');
+  const [searchQuery, setSearchQuery] = useState('');
   const [busyId, setBusyId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [noteDrafts, setNoteDrafts] = useState<Record<string, string>>({});
@@ -93,10 +98,24 @@ export function ApplicationsTab({ onStatus, onFooterActionChange }: AdminTabProp
     return acc;
   }, [applications]);
 
-  const filtered = useMemo(
-    () => (filter === 'all' ? applications : applications.filter((a) => a.status === filter)),
-    [applications, filter],
-  );
+  useEffect(() => {
+    onNewCountChange?.(counts.new);
+  }, [counts.new, onNewCountChange]);
+
+  const filtered = useMemo(() => {
+    const byStatus =
+      filter === 'all' ? applications : applications.filter((a) => a.status === filter);
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return byStatus;
+    return byStatus.filter(
+      (a) =>
+        a.name.toLowerCase().includes(q) ||
+        a.contact.toLowerCase().includes(q) ||
+        a.direction.toLowerCase().includes(q) ||
+        a.comment.toLowerCase().includes(q) ||
+        a.adminNote.toLowerCase().includes(q),
+    );
+  }, [applications, filter, searchQuery]);
 
   const handleStatusChange = async (id: string, nextStatus: ApplicationStatus) => {
     setBusyId(id);
@@ -232,30 +251,53 @@ export function ApplicationsTab({ onStatus, onFooterActionChange }: AdminTabProp
           </div>
         </div>
 
-        {/* Filter bar */}
-        <div className="mt-4 flex flex-wrap items-center gap-1.5 rounded-lg bg-[#F5F1EB] p-1">
-          {(
-            [
-              { key: 'all', label: `Все (${counts.all})` },
-              { key: 'new', label: `Новые (${counts.new})` },
-              { key: 'contacted', label: `Связались (${counts.contacted})` },
-              { key: 'enrolled', label: `Записаны (${counts.enrolled})` },
-              { key: 'archived', label: `Архив (${counts.archived})` },
-            ] as const
-          ).map((tab) => (
-            <button
-              key={tab.key}
-              type="button"
-              onClick={() => setFilter(tab.key)}
-              className={`min-h-8 rounded-md px-3 py-1 text-xs font-semibold tabular-nums transition-colors ${
-                filter === tab.key
-                  ? 'bg-white text-[#1A1714] shadow-xs'
-                  : 'text-[#5C554D] hover:text-[#1A1714]'
-              }`}
-            >
-              {tab.label}
-            </button>
-          ))}
+        {/* Filter & search bar */}
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-1 rounded-lg bg-[#F5F1EB] p-1">
+            {(
+              [
+                { key: 'all', label: `Все (${counts.all})` },
+                { key: 'new', label: `Новые (${counts.new})` },
+                { key: 'contacted', label: `Связались (${counts.contacted})` },
+                { key: 'enrolled', label: `Записаны (${counts.enrolled})` },
+                { key: 'archived', label: `Архив (${counts.archived})` },
+              ] as const
+            ).map((tab) => (
+              <button
+                key={tab.key}
+                type="button"
+                onClick={() => setFilter(tab.key)}
+                className={`min-h-8 rounded-md px-3 py-1 text-xs font-semibold tabular-nums transition-colors ${
+                  filter === tab.key
+                    ? 'bg-white text-[#1A1714] shadow-xs'
+                    : 'text-[#5C554D] hover:text-[#1A1714]'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="relative w-full sm:w-64">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#8E867C]" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Поиск по имени, контакту…"
+              className="w-full rounded-lg border border-[#D8D0C5] bg-white py-1.5 pl-8 pr-8 text-xs text-[#1A1714] placeholder:text-[#9A9187] focus:border-[#E37A09] focus:outline-none"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                aria-label="Сбросить поиск"
+                className="absolute right-2 top-1/2 -translate-y-1/2 text-[#9A9187] hover:text-[#1A1714]"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
         </div>
 
         {/* Applications list */}
@@ -266,7 +308,9 @@ export function ApplicationsTab({ onStatus, onFooterActionChange }: AdminTabProp
             <p className="rounded-xl border border-dashed border-[#D8D0C5] bg-[#FAF8F4] px-4 py-8 text-center text-sm text-[#7A7269]">
               {applications.length === 0
                 ? 'Пока никто не оставил заявку. Как только кто-то заполнит форму на сайте, запись сразу появится здесь.'
-                : 'В этом статусе заявок сейчас нет.'}
+                : searchQuery.trim()
+                  ? `По запросу «${searchQuery.trim()}» заявок не найдено.`
+                  : 'В этом статусе заявок сейчас нет.'}
             </p>
           ) : (
             filtered.map((item) => {

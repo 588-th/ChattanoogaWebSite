@@ -346,6 +346,7 @@ export function restoreBackupApi(
 export interface UploadMediaResult {
   url: string;
   filename: string;
+  label?: string;
   originalBytes?: number;
   optimizedBytes?: number;
   width?: number;
@@ -374,16 +375,32 @@ export interface MediaLibraryResponse {
 export function uploadMediaApi(
   dataUrl: string,
   token: string,
+  originalName?: string,
 ): Promise<UploadMediaResult> {
   return apiRequest<UploadMediaResult>('/api/uploads', {
     method: 'POST',
     token,
-    body: { dataUrl },
+    body: originalName ? { dataUrl, originalName } : { dataUrl },
   });
 }
 
 export function fetchMediaLibraryApi(token: string): Promise<MediaLibraryResponse> {
   return apiRequest<MediaLibraryResponse>('/api/admin/media', { token });
+}
+
+export function renameMediaFileApi(
+  url: string,
+  label: string,
+  token: string,
+): Promise<{ ok: boolean; content: SiteContentSnapshot } & MediaLibraryResponse> {
+  return apiRequest<{ ok: boolean; content: SiteContentSnapshot } & MediaLibraryResponse>(
+    '/api/admin/media/label',
+    {
+      method: 'PATCH',
+      token,
+      body: { url, label },
+    },
+  );
 }
 
 export function deleteMediaFileApi(
