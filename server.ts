@@ -9,6 +9,7 @@ import {
   createClubDatabase,
   type AuditRollbackPayload,
   type ClubDatabase,
+  type SocialClickPlacement,
 } from './server/db.ts';
 import {
   hashPassword,
@@ -127,9 +128,13 @@ const LOGIN_WINDOW_MS = 15 * 60 * 1000;
 const LOGIN_MAX_ATTEMPTS = 20;
 const VISIT_WINDOW_MS = 15 * 60 * 1000;
 const VISIT_MAX_PER_WINDOW = 60;
+const SOCIAL_CLICK_WINDOW_MS = 15 * 60 * 1000;
+const SOCIAL_CLICK_MAX_PER_WINDOW = 60;
 const APPLICATION_WINDOW_MS = 15 * 60 * 1000;
 const APPLICATION_MAX_PER_WINDOW = 5;
 const MAX_RATE_BUCKETS = 5000;
+
+const VALID_SOCIAL_PLACEMENTS = new Set<SocialClickPlacement>(['header', 'footer', 'privacy', 'other']);
 
 const APPLICATION_STATUS_LABELS: Record<ApplicationStatus, string> = {
   new: 'Новая',
@@ -229,6 +234,7 @@ export function createApiApp(db: ClubDatabase, options: ServerOptions = {}) {
   const revokedJtis = new Map<string, number>();
   const loginAttempts = new Map<string, RateLimitBucket>();
   const visitAttempts = new Map<string, RateLimitBucket>();
+  const socialClickAttempts = new Map<string, RateLimitBucket>();
   const applicationAttempts = new Map<string, RateLimitBucket>();
   const analyticsSalt = db.getAnalyticsSalt();
 
@@ -266,6 +272,21 @@ export function createApiApp(db: ClubDatabase, options: ServerOptions = {}) {
       return true;
     }
     if (bucket.count >= VISIT_MAX_PER_WINDOW) {
+      return false;
+    }
+    bucket.count += 1;
+    return true;
+  }
+
+  function checkSocialClickRateLimit(ip: string): boolean {
+    const now = Date.now();
+    const bucket = socialClickAttempts.get(ip);
+    if (!bucket || bucket.resetAt <= now) {
+      if (socialClickAttempts.size >= MAX_RATE_BUCKETS) socialClickAttempts.clear();
+      socialClickAttempts.set(ip, { count: 1, resetAt: now + SOCIAL_CLICK_WINDOW_MS });
+      return true;
+    }
+    if (bucket.count >= SOCIAL_CLICK_MAX_PER_WINDOW) {
       return false;
     }
     bucket.count += 1;
@@ -472,6 +493,56 @@ export function createApiApp(db: ClubDatabase, options: ServerOptions = {}) {
       db.recordPageVisit({ day, visitorHash, isMobile, source });
     } catch {
       // Never break page rendering on analytics write errors
+    }
+    res.status(204).end();
+  });
+
+  app.post('/api/analytics/social-click', (req, res) => {
+    const ua = String(req.headers['user-agent'] ?? '').slice(0, 300);
+    if (!ua || BOT_UA_RE.test(ua)) {
+      res.status(204).end();
+      return;
+    }
+    // Skip clicks made by authenticated admins
+    const token = extractBearerToken(req);
+    if (token && resolveActorFromToken(token)) {
+      res.status(204).end();
+      return;
+    }
+
+    const clientIp = req.ip || 'unknown';
+    if (!checkSocialClickRateLimit(clientIp)) {
+      res.status(204).end();
+      return;
+    }
+
+    const rawSocialId = typeof req.body?.socialId === 'string' ? req.body.socialId.trim() : '';
+    if (!isValidDocId(rawSocialId)) {
+      res.status(204).end();
+      return;
+    }
+
+    const rawPlacement = typeof req.body?.placement === 'string' ? req.body.placement.trim() : '';
+    const placement: SocialClickPlacement = VALID_SOCIAL_PLACEMENTS.has(
+      rawPlacement as SocialClickPlacement,
+    )
+      ? (rawPlacement as SocialClickPlacement)
+      : 'other';
+
+    try {
+      const socialLink = db.getSocialLinkById(rawSocialId);
+      if (!socialLink) {
+        res.status(204).end();
+        return;
+      }
+      db.recordSocialClick({
+        day: getPermTodayDay(),
+        socialId: socialLink.id,
+        socialName: socialLink.name,
+        placement,
+      });
+    } catch {
+      // Never break user navigation on analytics write errors
     }
     res.status(204).end();
   });

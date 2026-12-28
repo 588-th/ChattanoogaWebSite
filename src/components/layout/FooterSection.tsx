@@ -3,6 +3,7 @@ import { ArrowUpRight } from 'lucide-react';
 import { useSiteContent } from '../../context/SiteContentContext';
 import type { SiteSectionKey } from '../../data/cmsSchema';
 import { ClubLogo, isBuiltinVectorLogo } from '../common/ClubLogo';
+import { recordSocialClickApi } from '../../services/publicApi';
 
 const PrivacyPolicyModal = lazy(() =>
   import('../common/PrivacyPolicyModal').then((mod) => ({ default: mod.PrivacyPolicyModal })),
@@ -19,7 +20,7 @@ const FOOTER_LINKS: ReadonlyArray<{ key: SiteSectionKey; href: string; label: st
 ];
 
 export function FooterSection() {
-  const { content } = useSiteContent();
+  const { content, isAdmin } = useSiteContent();
   const [policyOpen, setPolicyOpen] = useState(false);
   const { siteConfig, socialLinks } = content;
   const hiddenSections = new Set(siteConfig.hiddenSections ?? []);
@@ -79,6 +80,14 @@ export function FooterSection() {
                   href={social.url}
                   target="_blank"
                   rel="noopener noreferrer"
+                  onClick={() => {
+                    if (!isAdmin) recordSocialClickApi(social.id, 'footer');
+                  }}
+                  onAuxClick={(event) => {
+                    if (event.button === 1 && !isAdmin) {
+                      recordSocialClickApi(social.id, 'footer');
+                    }
+                  }}
                   className={
                     social.isPrimary
                       ? 'inline-flex min-h-11 shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-lg bg-[#B85A06] px-5 py-2.5 text-sm font-semibold text-white transition-all duration-150 hover:-translate-y-0.5 hover:bg-[#9E4C05] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white'

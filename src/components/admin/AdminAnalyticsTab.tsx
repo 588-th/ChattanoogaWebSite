@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { BarChart3, Globe, Monitor, RefreshCw, Smartphone } from 'lucide-react';
+import { ArrowUpRight, BarChart3, Globe, Monitor, RefreshCw, Smartphone } from 'lucide-react';
 import { useSiteContent } from '../../context/SiteContentContext';
 import type { AnalyticsDayPoint, AnalyticsSummary } from '../../services/apiService';
 import { ConfirmDeleteButton, type AdminTabProps } from './AdminSharedControls';
@@ -187,7 +187,7 @@ export function AnalyticsTab({ onStatus, onFooterActionChange }: AdminTabProps) 
     onFooterActionChange({
       label: 'Сохранить',
       disabled: true,
-      hint: 'Статистика обновляется автоматически при посещении сайта (боты и визиты админов не учитываются).',
+      hint: 'Статистика посещений и переходов в соцсети обновляется автоматически (боты и визиты админов не учитываются).',
     });
   }, [onFooterActionChange]);
 
@@ -221,7 +221,7 @@ export function AnalyticsTab({ onStatus, onFooterActionChange }: AdminTabProps) 
       setData(next);
       setDays(30);
       setSelectedDay(next.daily[next.daily.length - 1] ?? null);
-      onStatus('success', 'Статистика посещений сброшена.');
+      onStatus('success', 'Статистика посещений и переходов сброшена.');
     } catch (err) {
       onStatus('error', err instanceof Error ? err.message : 'Не удалось сбросить статистику.');
     } finally {
@@ -350,7 +350,8 @@ export function AnalyticsTab({ onStatus, onFooterActionChange }: AdminTabProps) 
                       {formatDayFull(selectedDay.day)}
                     </span>
                     : {formatNum(selectedDay.uniqueVisitors)} уник.,{' '}
-                    {formatNum(selectedDay.views)} просм.
+                    {formatNum(selectedDay.views)} просм.,{' '}
+                    {formatNum(selectedDay.socialClicks)} перех. в соцсети
                   </p>
                 )}
               </div>
@@ -371,6 +372,110 @@ export function AnalyticsTab({ onStatus, onFooterActionChange }: AdminTabProps) 
               selectedDay={selectedDay}
               onSelectDay={setSelectedDay}
             />
+          </div>
+
+          {/* Social clicks breakdown */}
+          <div
+            data-testid="analytics-social-clicks"
+            className="rounded-xl border border-[#E5DFD5] bg-white p-5"
+          >
+            <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-start">
+              <div>
+                <h4 className="flex items-center gap-1.5 text-sm font-bold text-[#1A1714]">
+                  <ArrowUpRight className="h-4 w-4 text-[#E37A09]" />
+                  Переходы в соцсети ({data.daysWindow} дн.)
+                </h4>
+                <p className="mt-0.5 text-xs text-[#5C554D]">
+                  Клики по ссылкам соцсетей в шапке, подвале и окне политики
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1 sm:text-right">
+                <div>
+                  <span
+                    data-testid="analytics-social-total"
+                    className="font-display text-xl font-bold tabular-nums text-[#1A1714]"
+                  >
+                    {formatNum(data.socialClicks.totalWindow)}
+                  </span>
+                  <span className="ml-1.5 text-xs text-[#5C554D]">за {data.daysWindow} дн.</span>
+                </div>
+                <span className="text-xs text-[#7A7269]">
+                  сегодня: <strong className="font-mono text-[#1A1714]">{formatNum(data.socialClicks.today)}</strong>
+                  {' · '}
+                  всего: <strong className="font-mono text-[#1A1714]">{formatNum(data.socialClicks.allTime)}</strong>
+                </span>
+              </div>
+            </div>
+
+            {data.socialClicks.totalWindow === 0 ? (
+              <p className="mt-3 text-xs text-[#7A7269]">
+                Пока нет переходов в соцсети за выбранный период.
+              </p>
+            ) : (
+              <>
+                <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-[#EFECE6] pb-3 text-[11px] text-[#5C554D]">
+                  <span>
+                    Из шапки:{' '}
+                    <strong className="font-mono text-[#1A1714]">
+                      {formatNum(data.socialClicks.byPlacement.header)}
+                    </strong>
+                  </span>
+                  <span>
+                    Из подвала:{' '}
+                    <strong className="font-mono text-[#1A1714]">
+                      {formatNum(data.socialClicks.byPlacement.footer)}
+                    </strong>
+                  </span>
+                  {data.socialClicks.byPlacement.other > 0 && (
+                    <span>
+                      Другие места:{' '}
+                      <strong className="font-mono text-[#1A1714]">
+                        {formatNum(data.socialClicks.byPlacement.other)}
+                      </strong>
+                    </span>
+                  )}
+                </div>
+
+                <div className="mt-3.5 space-y-3">
+                  {data.socialClicks.items.map((item) => {
+                    const pct =
+                      data.socialClicks.totalWindow > 0
+                        ? Math.round((item.clicks / data.socialClicks.totalWindow) * 100)
+                        : 0;
+                    const placementParts: string[] = [];
+                    if (item.headerClicks > 0) {
+                      placementParts.push(`шапка: ${formatNum(item.headerClicks)}`);
+                    }
+                    if (item.footerClicks > 0) {
+                      placementParts.push(`подвал: ${formatNum(item.footerClicks)}`);
+                    }
+                    if (item.otherClicks > 0) {
+                      placementParts.push(`прочие: ${formatNum(item.otherClicks)}`);
+                    }
+
+                    return (
+                      <div key={item.socialId} className="space-y-1">
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                            <span className="truncate font-medium text-[#1A1714]">{item.name}</span>
+                            {placementParts.length > 0 && (
+                              <span className="text-[11px] text-[#7A7269]">
+                                ({placementParts.join(' · ')})
+                              </span>
+                            )}
+                          </div>
+                          <span className="shrink-0 font-mono text-[#5C554D]">
+                            {formatNum(item.clicks)} ({pct}%)
+                          </span>
+                        </div>
+                        <PercentBar percent={pct} tone="brand" />
+                      </div>
+                    );
+                  })}
+                </div>
+              </>
+            )}
           </div>
 
           {/* Devices + Referrers breakdown */}

@@ -77,11 +77,33 @@ export interface AnalyticsDayPoint {
   uniqueVisitors: number;
   mobileViews: number;
   desktopViews: number;
+  socialClicks: number;
 }
 
 export interface AnalyticsSourceItem {
   source: string;
   views: number;
+}
+
+export interface AnalyticsSocialClickItem {
+  socialId: string;
+  name: string;
+  clicks: number;
+  headerClicks: number;
+  footerClicks: number;
+  otherClicks: number;
+}
+
+export interface AnalyticsSocialSummary {
+  totalWindow: number;
+  today: number;
+  allTime: number;
+  byPlacement: {
+    header: number;
+    footer: number;
+    other: number;
+  };
+  items: AnalyticsSocialClickItem[];
 }
 
 export interface AnalyticsSummary {
@@ -93,6 +115,7 @@ export interface AnalyticsSummary {
   devices: { mobileViews: number; desktopViews: number };
   daily: AnalyticsDayPoint[];
   topSources: AnalyticsSourceItem[];
+  socialClicks: AnalyticsSocialSummary;
 }
 
 async function apiRequest<T>(

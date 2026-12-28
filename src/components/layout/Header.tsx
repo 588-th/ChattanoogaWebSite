@@ -4,6 +4,7 @@ import { useSiteContent } from '../../context/SiteContentContext';
 import type { SiteSectionKey } from '../../data/cmsSchema';
 import { ClubLogo } from '../common/ClubLogo';
 import { SocialIcon } from '../common/SocialIcon';
+import { recordSocialClickApi } from '../../services/publicApi';
 
 const NAV_LINKS: ReadonlyArray<{ key: SiteSectionKey; href: string; label: string }> = [
   { key: 'intake', href: '#intake', label: 'Танцы' },
@@ -168,6 +169,14 @@ export function Header() {
               rel="noopener noreferrer"
               aria-label={social.name}
               title={social.name}
+              onClick={() => {
+                if (!isAdmin) recordSocialClickApi(social.id, 'header');
+              }}
+              onAuxClick={(event) => {
+                if (event.button === 1 && !isAdmin) {
+                  recordSocialClickApi(social.id, 'header');
+                }
+              }}
               className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-white/20 bg-white/5 text-[#FAF4E8] transition-all duration-150 hover:-translate-y-0.5 hover:border-[#F2A149] hover:bg-[#F2A149]/15 hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#F2A149] sm:h-10 sm:w-10"
             >
               <SocialIcon social={social} className="h-[18px] w-[18px]" />

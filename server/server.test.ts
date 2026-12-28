@@ -871,6 +871,62 @@ test('built-in visitor analytics counts visits, deduplicates uniques, filters bo
       body: JSON.stringify({ referrer: 'https://t.me/chattanooga_perm' }),
     });
 
+    // 5. Social network click tracking: bot, admin, and invalid IDs must be ignored
+    const contentRes = await fetch(`${baseUrl}/api/content`);
+    const contentData = await contentRes.json();
+    assert.ok(contentData.socialLinks.length >= 2);
+    const firstSocial = contentData.socialLinks[0] as { id: string; name: string };
+    const secondSocial = contentData.socialLinks[1] as { id: string; name: string };
+
+    // Bot click -> ignored
+    const botSocialRes = await fetch(`${baseUrl}/api/analytics/social-click`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'User-Agent': 'YandexBot/3.0' },
+      body: JSON.stringify({ socialId: firstSocial.id, placement: 'header' }),
+    });
+    assert.equal(botSocialRes.status, 204);
+
+    // Authenticated admin click -> ignored
+    const adminSocialRes = await fetch(`${baseUrl}/api/analytics/social-click`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'User-Agent': desktopUa,
+        Authorization: `Bearer ${owner.token}`,
+      },
+      body: JSON.stringify({ socialId: firstSocial.id, placement: 'header' }),
+    });
+    assert.equal(adminSocialRes.status, 204);
+
+    // Non-existent / malicious socialId -> ignored
+    const invalidSocialRes = await fetch(`${baseUrl}/api/analytics/social-click`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'User-Agent': desktopUa },
+      body: JSON.stringify({ socialId: '<script>alert(1)</script>', placement: 'header' }),
+    });
+    assert.equal(invalidSocialRes.status, 204);
+    const missingSocialRes = await fetch(`${baseUrl}/api/analytics/social-click`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'User-Agent': desktopUa },
+      body: JSON.stringify({ socialId: 'nonexistent-social', placement: 'footer' }),
+    });
+    assert.equal(missingSocialRes.status, 204);
+
+    // Valid visitor clicks: 2 on firstSocial (header + footer), 2 on secondSocial (footer + unknown placement -> other)
+    for (const click of [
+      { socialId: firstSocial.id, placement: 'header' },
+      { socialId: firstSocial.id, placement: 'footer' },
+      { socialId: secondSocial.id, placement: 'footer' },
+      { socialId: secondSocial.id, placement: 'unexpected-slot' },
+    ]) {
+      const clickRes = await fetch(`${baseUrl}/api/analytics/social-click`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'User-Agent': desktopUa },
+        body: JSON.stringify(click),
+      });
+      assert.equal(clickRes.status, 204);
+    }
+
     // Regular admin can read analytics
     const statsRes = await fetch(`${baseUrl}/api/admin/analytics?days=7`, {
       headers: { Authorization: `Bearer ${editor.token}` },
@@ -887,6 +943,28 @@ test('built-in visitor analytics counts visits, deduplicates uniques, filters bo
     assert.ok(stats.topSources.some((s: { source: string; views: number }) => s.source === 'Telegram' && s.views === 1));
     assert.ok(stats.topSources.some((s: { source: string; views: number }) => s.source === 'Прямой заход' && s.views === 1));
     assert.equal(JSON.stringify(stats).includes('javascript:'), false);
+    assert.equal(JSON.stringify(stats).includes('<script>'), false);
+
+    // Social click summary assertions
+    assert.equal(stats.socialClicks.totalWindow, 4);
+    assert.equal(stats.socialClicks.today, 4);
+    assert.equal(stats.socialClicks.allTime, 4);
+    assert.equal(stats.socialClicks.byPlacement.header, 1);
+    assert.equal(stats.socialClicks.byPlacement.footer, 2);
+    assert.equal(stats.socialClicks.byPlacement.other, 1);
+    assert.equal(stats.daily[stats.daily.length - 1].socialClicks, 4);
+    const firstStat = stats.socialClicks.items.find(
+      (i: { socialId: string }) => i.socialId === firstSocial.id,
+    );
+    const secondStat = stats.socialClicks.items.find(
+      (i: { socialId: string }) => i.socialId === secondSocial.id,
+    );
+    assert.equal(firstStat.clicks, 2);
+    assert.equal(firstStat.headerClicks, 1);
+    assert.equal(firstStat.footerClicks, 1);
+    assert.equal(secondStat.clicks, 2);
+    assert.equal(secondStat.footerClicks, 1);
+    assert.equal(secondStat.otherClicks, 1);
 
     // Regular admin cannot reset analytics
     const forbiddenReset = await fetch(`${baseUrl}/api/admin/analytics`, {
@@ -904,6 +982,9 @@ test('built-in visitor analytics counts visits, deduplicates uniques, filters bo
     const afterReset = await resetRes.json();
     assert.equal(afterReset.allTime.views, 0);
     assert.equal(afterReset.today.uniqueVisitors, 0);
+    assert.equal(afterReset.socialClicks.totalWindow, 0);
+    assert.equal(afterReset.socialClicks.today, 0);
+    assert.equal(afterReset.socialClicks.allTime, 0);
 
     const logsRes = await fetch(`${baseUrl}/api/admin/audit-logs?section=${encodeURIComponent('Статистика')}`, {
       headers: { Authorization: `Bearer ${owner.token}` },

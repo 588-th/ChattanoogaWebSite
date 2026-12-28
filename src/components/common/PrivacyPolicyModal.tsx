@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { ShieldCheck, X } from 'lucide-react';
 import { useSiteContent } from '../../context/SiteContentContext';
+import { recordSocialClickApi } from '../../services/publicApi';
 
 interface PrivacyPolicyModalProps {
   open: boolean;
@@ -8,7 +9,7 @@ interface PrivacyPolicyModalProps {
 }
 
 export function PrivacyPolicyModal({ open, onClose }: PrivacyPolicyModalProps) {
-  const { content } = useSiteContent();
+  const { content, isAdmin } = useSiteContent();
   const { siteConfig, socialLinks } = content;
 
   useEffect(() => {
@@ -120,6 +121,14 @@ export function PrivacyPolicyModal({ open, onClose }: PrivacyPolicyModalProps) {
                     href={social.url}
                     target="_blank"
                     rel="noopener noreferrer"
+                    onClick={() => {
+                      if (!isAdmin) recordSocialClickApi(social.id, 'privacy');
+                    }}
+                    onAuxClick={(event) => {
+                      if (event.button === 1 && !isAdmin) {
+                        recordSocialClickApi(social.id, 'privacy');
+                      }
+                    }}
                     className="inline-flex items-center rounded-lg border border-[#D4C7B4] bg-white px-3 py-1.5 text-xs font-semibold text-[#231B15] transition-colors hover:border-[#B85A06] hover:text-[#B85A06]"
                   >
                     {social.name}

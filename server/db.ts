@@ -97,17 +97,41 @@ export type AuditRollbackResult =
   | { ok: true }
   | { ok: false; code: 'not_found' | 'not_rollbackable' | 'already_rolled_back' };
 
+export type SocialClickPlacement = 'header' | 'footer' | 'privacy' | 'other';
+
 export interface AnalyticsDayPoint {
   day: string;
   views: number;
   uniqueVisitors: number;
   mobileViews: number;
   desktopViews: number;
+  socialClicks: number;
 }
 
 export interface AnalyticsSourceItem {
   source: string;
   views: number;
+}
+
+export interface AnalyticsSocialClickItem {
+  socialId: string;
+  name: string;
+  clicks: number;
+  headerClicks: number;
+  footerClicks: number;
+  otherClicks: number;
+}
+
+export interface AnalyticsSocialSummary {
+  totalWindow: number;
+  today: number;
+  allTime: number;
+  byPlacement: {
+    header: number;
+    footer: number;
+    other: number;
+  };
+  items: AnalyticsSocialClickItem[];
 }
 
 export interface AnalyticsSummary {
@@ -119,6 +143,7 @@ export interface AnalyticsSummary {
   devices: { mobileViews: number; desktopViews: number };
   daily: AnalyticsDayPoint[];
   topSources: AnalyticsSourceItem[];
+  socialClicks: AnalyticsSocialSummary;
 }
 
 export interface ClubDatabase {
@@ -182,12 +207,19 @@ export interface ClubDatabase {
     id: number,
     actor: { id: string; username: string; role: string },
   ): AuditRollbackResult;
+  getSocialLinkById(id: string): { id: string; name: string } | null;
   getAnalyticsSalt(): string;
   recordPageVisit(input: {
     day: string;
     visitorHash: string;
     isMobile: boolean;
     source: string;
+  }): void;
+  recordSocialClick(input: {
+    day: string;
+    socialId: string;
+    socialName: string;
+    placement: SocialClickPlacement;
   }): void;
   getAnalyticsSummary(days?: number, todayDay?: string): AnalyticsSummary;
   resetAnalytics(): void;
@@ -420,6 +452,15 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
       source TEXT NOT NULL,
       views INTEGER NOT NULL DEFAULT 0,
       PRIMARY KEY (day, source)
+    );
+
+    CREATE TABLE IF NOT EXISTS social_daily_clicks (
+      day TEXT NOT NULL,
+      social_id TEXT NOT NULL,
+      social_name TEXT NOT NULL,
+      placement TEXT NOT NULL,
+      clicks INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (day, social_id, placement)
     );
 
     CREATE TABLE IF NOT EXISTS intake_applications (
@@ -748,6 +789,16 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
     `INSERT INTO visit_daily_referrers (day, source, views)
      VALUES (?, ?, 1)
      ON CONFLICT(day, source) DO UPDATE SET views = views + 1`,
+  );
+  const selectSocialLinkByIdStmt = db.prepare(
+    `SELECT id, name FROM social_links WHERE id = ?`,
+  );
+  const upsertSocialDailyClickStmt = db.prepare(
+    `INSERT INTO social_daily_clicks (day, social_id, social_name, placement, clicks)
+     VALUES (?, ?, ?, ?, 1)
+     ON CONFLICT(day, social_id, placement) DO UPDATE SET
+       social_name = excluded.social_name,
+       clicks = clicks + 1`,
   );
   const pruneOldVisitorsStmt = db.prepare(
     `DELETE FROM visit_daily_visitors WHERE day < date(?, '-90 days')`,
@@ -1723,6 +1774,12 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
       return runRollbackTx();
     },
 
+    getSocialLinkById(id: string): { id: string; name: string } | null {
+      const row = selectSocialLinkByIdStmt.get(id) as { id: string; name: string } | undefined;
+      if (!row) return null;
+      return { id: String(row.id), name: String(row.name) };
+    },
+
     getAnalyticsSalt(): string {
       const existing = db
         .prepare(`SELECT value FROM visit_meta WHERE key = 'visitor_salt'`)
@@ -1768,6 +1825,20 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
       recordTx();
     },
 
+    recordSocialClick(input: {
+      day: string;
+      socialId: string;
+      socialName: string;
+      placement: SocialClickPlacement;
+    }): void {
+      upsertSocialDailyClickStmt.run(
+        input.day,
+        input.socialId,
+        input.socialName,
+        input.placement,
+      );
+    },
+
     getAnalyticsSummary(days = 30, todayDay?: string): AnalyticsSummary {
       const clampedDays = Math.min(Math.max(Math.floor(days || 30), 7), 90);
       const today =
@@ -1805,6 +1876,20 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
         desktop_views: number;
       }>;
 
+      const socialDailyRows = db
+        .prepare(
+          `SELECT day, SUM(clicks) as total_clicks
+           FROM social_daily_clicks
+           WHERE day >= ? AND day <= ?
+           GROUP BY day`,
+        )
+        .all(startWindow, today) as Array<{ day: string; total_clicks: number }>;
+
+      const socialByDay = new Map<string, number>();
+      for (const row of socialDailyRows) {
+        socialByDay.set(String(row.day), Number(row.total_clicks));
+      }
+
       const byDay = new Map<string, AnalyticsDayPoint>();
       for (const row of windowRows) {
         byDay.set(row.day, {
@@ -1813,6 +1898,7 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
           uniqueVisitors: Number(row.unique_visitors),
           mobileViews: Number(row.mobile_views),
           desktopViews: Number(row.desktop_views),
+          socialClicks: socialByDay.get(row.day) ?? 0,
         });
       }
 
@@ -1827,6 +1913,7 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
           uniqueVisitors: 0,
           mobileViews: 0,
           desktopViews: 0,
+          socialClicks: socialByDay.get(dayKey) ?? 0,
         };
         daily.push(point);
         mobileViews += point.mobileViews;
@@ -1868,6 +1955,86 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
         )
         .all(startWindow, today) as Array<{ source: string; total_views: number }>;
 
+      const socialWindowRows = db
+        .prepare(
+          `SELECT sdc.social_id,
+                  COALESCE(sl.name, MAX(sdc.social_name)) as resolved_name,
+                  SUM(sdc.clicks) as total_clicks,
+                  SUM(CASE WHEN sdc.placement = 'header' THEN sdc.clicks ELSE 0 END) as header_clicks,
+                  SUM(CASE WHEN sdc.placement = 'footer' THEN sdc.clicks ELSE 0 END) as footer_clicks,
+                  SUM(CASE WHEN sdc.placement NOT IN ('header', 'footer') THEN sdc.clicks ELSE 0 END) as other_clicks
+           FROM social_daily_clicks sdc
+           LEFT JOIN social_links sl ON sl.id = sdc.social_id
+           WHERE sdc.day >= ? AND sdc.day <= ?
+           GROUP BY sdc.social_id`,
+        )
+        .all(startWindow, today) as Array<{
+        social_id: string;
+        resolved_name: string;
+        total_clicks: number;
+        header_clicks: number;
+        footer_clicks: number;
+        other_clicks: number;
+      }>;
+
+      const configuredSocials = selectSocialLinksStmt.all() as Array<{
+        id: string;
+        name: string;
+        sort_order: number;
+      }>;
+
+      const socialItemMap = new Map<string, AnalyticsSocialClickItem>();
+      for (const link of configuredSocials) {
+        socialItemMap.set(String(link.id), {
+          socialId: String(link.id),
+          name: String(link.name),
+          clicks: 0,
+          headerClicks: 0,
+          footerClicks: 0,
+          otherClicks: 0,
+        });
+      }
+
+      let socialWindowTotal = 0;
+      let socialHeaderTotal = 0;
+      let socialFooterTotal = 0;
+      let socialOtherTotal = 0;
+
+      for (const row of socialWindowRows) {
+        const clicks = Number(row.total_clicks);
+        const headerClicks = Number(row.header_clicks);
+        const footerClicks = Number(row.footer_clicks);
+        const otherClicks = Number(row.other_clicks);
+        socialWindowTotal += clicks;
+        socialHeaderTotal += headerClicks;
+        socialFooterTotal += footerClicks;
+        socialOtherTotal += otherClicks;
+
+        socialItemMap.set(String(row.social_id), {
+          socialId: String(row.social_id),
+          name: String(row.resolved_name),
+          clicks,
+          headerClicks,
+          footerClicks,
+          otherClicks,
+        });
+      }
+
+      const socialOrderIndex = new Map<string, number>(
+        configuredSocials.map((s, idx) => [String(s.id), idx]),
+      );
+      const socialItems = Array.from(socialItemMap.values()).sort((a, b) => {
+        if (b.clicks !== a.clicks) return b.clicks - a.clicks;
+        const aOrder = socialOrderIndex.get(a.socialId) ?? 999;
+        const bOrder = socialOrderIndex.get(b.socialId) ?? 999;
+        if (aOrder !== bOrder) return aOrder - bOrder;
+        return a.name.localeCompare(b.name, 'ru');
+      });
+
+      const socialAllTimeRow = db
+        .prepare(`SELECT COALESCE(SUM(clicks), 0) as total_clicks FROM social_daily_clicks`)
+        .get() as { total_clicks: number };
+
       return {
         daysWindow: clampedDays,
         today: todayStats,
@@ -1884,6 +2051,17 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
           source: String(r.source),
           views: Number(r.total_views),
         })),
+        socialClicks: {
+          totalWindow: socialWindowTotal,
+          today: socialByDay.get(today) ?? 0,
+          allTime: Number(socialAllTimeRow.total_clicks),
+          byPlacement: {
+            header: socialHeaderTotal,
+            footer: socialFooterTotal,
+            other: socialOtherTotal,
+          },
+          items: socialItems,
+        },
       };
     },
 
@@ -1892,6 +2070,7 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
         db.prepare(`DELETE FROM visit_daily_stats`).run();
         db.prepare(`DELETE FROM visit_daily_visitors`).run();
         db.prepare(`DELETE FROM visit_daily_referrers`).run();
+        db.prepare(`DELETE FROM social_daily_clicks`).run();
       });
       resetTx();
     },

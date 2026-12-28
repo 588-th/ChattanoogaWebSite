@@ -35,6 +35,36 @@ export function recordPageVisitApi(referrer: string): void {
   });
 }
 
+export type SocialClickPlacement = 'header' | 'footer' | 'privacy' | 'other';
+
+export function recordSocialClickApi(
+  socialId: string,
+  placement: SocialClickPlacement,
+): void {
+  const trimmedId = socialId.trim();
+  if (!trimmedId) return;
+  const payload = JSON.stringify({ socialId: trimmedId, placement });
+  if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+    try {
+      const sent = navigator.sendBeacon(
+        '/api/analytics/social-click',
+        new Blob([payload], { type: 'application/json' }),
+      );
+      if (sent) return;
+    } catch {
+      // Fall through to keepalive fetch
+    }
+  }
+  void fetch('/api/analytics/social-click', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: payload,
+    keepalive: true,
+  }).catch(() => {
+    // Non-critical analytics beacon
+  });
+}
+
 export async function submitIntakeApplicationApi(input: {
   name: string;
   contact: string;
