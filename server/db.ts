@@ -105,7 +105,6 @@ export interface AnalyticsDayPoint {
   uniqueVisitors: number;
   mobileViews: number;
   desktopViews: number;
-  socialClicks: number;
 }
 
 export interface AnalyticsSourceItem {
@@ -123,9 +122,8 @@ export interface AnalyticsSocialClickItem {
 }
 
 export interface AnalyticsSocialSummary {
-  totalWindow: number;
-  today: number;
   allTime: number;
+  firstDay: string | null;
   byPlacement: {
     header: number;
     footer: number;
@@ -220,6 +218,7 @@ export interface ClubDatabase {
     socialId: string;
     socialName: string;
     placement: SocialClickPlacement;
+    visitorHash: string;
   }): void;
   getAnalyticsSummary(days?: number, todayDay?: string): AnalyticsSummary;
   resetAnalytics(): void;
@@ -454,13 +453,13 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
       PRIMARY KEY (day, source)
     );
 
-    CREATE TABLE IF NOT EXISTS social_daily_clicks (
-      day TEXT NOT NULL,
+    CREATE TABLE IF NOT EXISTS social_unique_clicks (
       social_id TEXT NOT NULL,
+      visitor_hash TEXT NOT NULL,
       social_name TEXT NOT NULL,
       placement TEXT NOT NULL,
-      clicks INTEGER NOT NULL DEFAULT 0,
-      PRIMARY KEY (day, social_id, placement)
+      first_day TEXT NOT NULL,
+      PRIMARY KEY (social_id, visitor_hash)
     );
 
     CREATE TABLE IF NOT EXISTS intake_applications (
@@ -793,12 +792,10 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
   const selectSocialLinkByIdStmt = db.prepare(
     `SELECT id, name FROM social_links WHERE id = ?`,
   );
-  const upsertSocialDailyClickStmt = db.prepare(
-    `INSERT INTO social_daily_clicks (day, social_id, social_name, placement, clicks)
-     VALUES (?, ?, ?, ?, 1)
-     ON CONFLICT(day, social_id, placement) DO UPDATE SET
-       social_name = excluded.social_name,
-       clicks = clicks + 1`,
+  const insertUniqueSocialClickStmt = db.prepare(
+    `INSERT OR IGNORE INTO social_unique_clicks (
+      social_id, visitor_hash, social_name, placement, first_day
+    ) VALUES (?, ?, ?, ?, ?)`,
   );
   const pruneOldVisitorsStmt = db.prepare(
     `DELETE FROM visit_daily_visitors WHERE day < date(?, '-90 days')`,
@@ -1830,12 +1827,14 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
       socialId: string;
       socialName: string;
       placement: SocialClickPlacement;
+      visitorHash: string;
     }): void {
-      upsertSocialDailyClickStmt.run(
-        input.day,
+      insertUniqueSocialClickStmt.run(
         input.socialId,
+        input.visitorHash,
         input.socialName,
         input.placement,
+        input.day,
       );
     },
 
@@ -1876,20 +1875,6 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
         desktop_views: number;
       }>;
 
-      const socialDailyRows = db
-        .prepare(
-          `SELECT day, SUM(clicks) as total_clicks
-           FROM social_daily_clicks
-           WHERE day >= ? AND day <= ?
-           GROUP BY day`,
-        )
-        .all(startWindow, today) as Array<{ day: string; total_clicks: number }>;
-
-      const socialByDay = new Map<string, number>();
-      for (const row of socialDailyRows) {
-        socialByDay.set(String(row.day), Number(row.total_clicks));
-      }
-
       const byDay = new Map<string, AnalyticsDayPoint>();
       for (const row of windowRows) {
         byDay.set(row.day, {
@@ -1898,7 +1883,6 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
           uniqueVisitors: Number(row.unique_visitors),
           mobileViews: Number(row.mobile_views),
           desktopViews: Number(row.desktop_views),
-          socialClicks: socialByDay.get(row.day) ?? 0,
         });
       }
 
@@ -1913,7 +1897,6 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
           uniqueVisitors: 0,
           mobileViews: 0,
           desktopViews: 0,
-          socialClicks: socialByDay.get(dayKey) ?? 0,
         };
         daily.push(point);
         mobileViews += point.mobileViews;
@@ -1955,20 +1938,19 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
         )
         .all(startWindow, today) as Array<{ source: string; total_views: number }>;
 
-      const socialWindowRows = db
+      const socialAllTimeRows = db
         .prepare(
-          `SELECT sdc.social_id,
-                  COALESCE(sl.name, MAX(sdc.social_name)) as resolved_name,
-                  SUM(sdc.clicks) as total_clicks,
-                  SUM(CASE WHEN sdc.placement = 'header' THEN sdc.clicks ELSE 0 END) as header_clicks,
-                  SUM(CASE WHEN sdc.placement = 'footer' THEN sdc.clicks ELSE 0 END) as footer_clicks,
-                  SUM(CASE WHEN sdc.placement NOT IN ('header', 'footer') THEN sdc.clicks ELSE 0 END) as other_clicks
-           FROM social_daily_clicks sdc
-           LEFT JOIN social_links sl ON sl.id = sdc.social_id
-           WHERE sdc.day >= ? AND sdc.day <= ?
-           GROUP BY sdc.social_id`,
+          `SELECT suc.social_id,
+                  COALESCE(sl.name, MAX(suc.social_name)) as resolved_name,
+                  COUNT(*) as total_clicks,
+                  SUM(CASE WHEN suc.placement = 'header' THEN 1 ELSE 0 END) as header_clicks,
+                  SUM(CASE WHEN suc.placement = 'footer' THEN 1 ELSE 0 END) as footer_clicks,
+                  SUM(CASE WHEN suc.placement NOT IN ('header', 'footer') THEN 1 ELSE 0 END) as other_clicks
+           FROM social_unique_clicks suc
+           LEFT JOIN social_links sl ON sl.id = suc.social_id
+           GROUP BY suc.social_id`,
         )
-        .all(startWindow, today) as Array<{
+        .all() as Array<{
         social_id: string;
         resolved_name: string;
         total_clicks: number;
@@ -1976,6 +1958,10 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
         footer_clicks: number;
         other_clicks: number;
       }>;
+
+      const socialMetaRow = db
+        .prepare(`SELECT MIN(first_day) as first_day FROM social_unique_clicks`)
+        .get() as { first_day: string | null };
 
       const configuredSocials = selectSocialLinksStmt.all() as Array<{
         id: string;
@@ -1995,17 +1981,17 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
         });
       }
 
-      let socialWindowTotal = 0;
+      let socialAllTimeTotal = 0;
       let socialHeaderTotal = 0;
       let socialFooterTotal = 0;
       let socialOtherTotal = 0;
 
-      for (const row of socialWindowRows) {
+      for (const row of socialAllTimeRows) {
         const clicks = Number(row.total_clicks);
         const headerClicks = Number(row.header_clicks);
         const footerClicks = Number(row.footer_clicks);
         const otherClicks = Number(row.other_clicks);
-        socialWindowTotal += clicks;
+        socialAllTimeTotal += clicks;
         socialHeaderTotal += headerClicks;
         socialFooterTotal += footerClicks;
         socialOtherTotal += otherClicks;
@@ -2031,10 +2017,6 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
         return a.name.localeCompare(b.name, 'ru');
       });
 
-      const socialAllTimeRow = db
-        .prepare(`SELECT COALESCE(SUM(clicks), 0) as total_clicks FROM social_daily_clicks`)
-        .get() as { total_clicks: number };
-
       return {
         daysWindow: clampedDays,
         today: todayStats,
@@ -2052,9 +2034,8 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
           views: Number(r.total_views),
         })),
         socialClicks: {
-          totalWindow: socialWindowTotal,
-          today: socialByDay.get(today) ?? 0,
-          allTime: Number(socialAllTimeRow.total_clicks),
+          allTime: socialAllTimeTotal,
+          firstDay: socialMetaRow.first_day ? String(socialMetaRow.first_day) : null,
           byPlacement: {
             header: socialHeaderTotal,
             footer: socialFooterTotal,
@@ -2070,7 +2051,7 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
         db.prepare(`DELETE FROM visit_daily_stats`).run();
         db.prepare(`DELETE FROM visit_daily_visitors`).run();
         db.prepare(`DELETE FROM visit_daily_referrers`).run();
-        db.prepare(`DELETE FROM social_daily_clicks`).run();
+        db.prepare(`DELETE FROM social_unique_clicks`).run();
       });
       resetTx();
     },

@@ -862,16 +862,17 @@ test('built-in visitor analytics counts visits, deduplicates uniques, filters bo
     });
 
     // 4. Mobile visitor from Telegram -> +1 view, +1 unique
+    const mobileUa = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Mobile/15E148';
     await fetch(`${baseUrl}/api/analytics/visit`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Mobile/15E148',
+        'User-Agent': mobileUa,
       },
       body: JSON.stringify({ referrer: 'https://t.me/chattanooga_perm' }),
     });
 
-    // 5. Social network click tracking: bot, admin, and invalid IDs must be ignored
+    // 5. All-time unique social network click tracking: bot, admin, and invalid IDs must be ignored
     const contentRes = await fetch(`${baseUrl}/api/content`);
     const contentData = await contentRes.json();
     assert.ok(contentData.socialLinks.length >= 2);
@@ -912,22 +913,45 @@ test('built-in visitor analytics counts visits, deduplicates uniques, filters bo
     });
     assert.equal(missingSocialRes.status, 204);
 
-    // Valid visitor clicks: 2 on firstSocial (header + footer), 2 on secondSocial (footer + unknown placement -> other)
+    // Same desktop visitor clicks firstSocial twice (header then footer) -> counts once (header)
+    // Same desktop visitor clicks secondSocial twice (footer then invalid) -> counts once (footer)
     for (const click of [
-      { socialId: firstSocial.id, placement: 'header' },
-      { socialId: firstSocial.id, placement: 'footer' },
-      { socialId: secondSocial.id, placement: 'footer' },
-      { socialId: secondSocial.id, placement: 'unexpected-slot' },
+      { socialId: firstSocial.id, placement: 'header', ua: desktopUa },
+      { socialId: firstSocial.id, placement: 'footer', ua: desktopUa },
+      { socialId: secondSocial.id, placement: 'footer', ua: desktopUa },
+      { socialId: secondSocial.id, placement: 'unexpected-slot', ua: desktopUa },
+      // Second unique visitor (mobileUa) clicks firstSocial (footer) and secondSocial (unexpected -> other)
+      { socialId: firstSocial.id, placement: 'footer', ua: mobileUa },
+      { socialId: secondSocial.id, placement: 'unexpected-slot', ua: mobileUa },
+      // Duplicate by mobileUa on firstSocial -> ignored
+      { socialId: firstSocial.id, placement: 'header', ua: mobileUa },
     ]) {
       const clickRes = await fetch(`${baseUrl}/api/analytics/social-click`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'User-Agent': desktopUa },
-        body: JSON.stringify(click),
+        headers: { 'Content-Type': 'application/json', 'User-Agent': click.ua },
+        body: JSON.stringify({ socialId: click.socialId, placement: click.placement }),
       });
       assert.equal(clickRes.status, 204);
     }
 
-    // Regular admin can read analytics
+    // Historical click from >1 year ago must still be included in all-time unique stats,
+    // and repeating the same visitorHash on a later day must not increment the counter
+    db.recordSocialClick({
+      day: '2025-01-10',
+      socialId: firstSocial.id,
+      socialName: firstSocial.name,
+      placement: 'header',
+      visitorHash: 'historical-visitor-hash-1',
+    });
+    db.recordSocialClick({
+      day: '2026-12-28',
+      socialId: firstSocial.id,
+      socialName: firstSocial.name,
+      placement: 'footer',
+      visitorHash: 'historical-visitor-hash-1',
+    });
+
+    // Regular admin can read analytics (7-day window still shows all-time unique social clicks)
     const statsRes = await fetch(`${baseUrl}/api/admin/analytics?days=7`, {
       headers: { Authorization: `Bearer ${editor.token}` },
     });
@@ -945,22 +969,22 @@ test('built-in visitor analytics counts visits, deduplicates uniques, filters bo
     assert.equal(JSON.stringify(stats).includes('javascript:'), false);
     assert.equal(JSON.stringify(stats).includes('<script>'), false);
 
-    // Social click summary assertions
-    assert.equal(stats.socialClicks.totalWindow, 4);
-    assert.equal(stats.socialClicks.today, 4);
-    assert.equal(stats.socialClicks.allTime, 4);
-    assert.equal(stats.socialClicks.byPlacement.header, 1);
+    // All-time unique social click assertions:
+    // firstSocial: desktopUa (header) + mobileUa (footer) + historical (header) = 3
+    // secondSocial: desktopUa (footer) + mobileUa (other) = 2
+    assert.equal(stats.socialClicks.allTime, 5);
+    assert.equal(stats.socialClicks.firstDay, '2025-01-10');
+    assert.equal(stats.socialClicks.byPlacement.header, 2);
     assert.equal(stats.socialClicks.byPlacement.footer, 2);
     assert.equal(stats.socialClicks.byPlacement.other, 1);
-    assert.equal(stats.daily[stats.daily.length - 1].socialClicks, 4);
     const firstStat = stats.socialClicks.items.find(
       (i: { socialId: string }) => i.socialId === firstSocial.id,
     );
     const secondStat = stats.socialClicks.items.find(
       (i: { socialId: string }) => i.socialId === secondSocial.id,
     );
-    assert.equal(firstStat.clicks, 2);
-    assert.equal(firstStat.headerClicks, 1);
+    assert.equal(firstStat.clicks, 3);
+    assert.equal(firstStat.headerClicks, 2);
     assert.equal(firstStat.footerClicks, 1);
     assert.equal(secondStat.clicks, 2);
     assert.equal(secondStat.footerClicks, 1);
@@ -982,9 +1006,8 @@ test('built-in visitor analytics counts visits, deduplicates uniques, filters bo
     const afterReset = await resetRes.json();
     assert.equal(afterReset.allTime.views, 0);
     assert.equal(afterReset.today.uniqueVisitors, 0);
-    assert.equal(afterReset.socialClicks.totalWindow, 0);
-    assert.equal(afterReset.socialClicks.today, 0);
     assert.equal(afterReset.socialClicks.allTime, 0);
+    assert.equal(afterReset.socialClicks.firstDay, null);
 
     const logsRes = await fetch(`${baseUrl}/api/admin/audit-logs?section=${encodeURIComponent('Статистика')}`, {
       headers: { Authorization: `Bearer ${owner.token}` },

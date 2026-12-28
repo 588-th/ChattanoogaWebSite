@@ -77,7 +77,6 @@ export interface AnalyticsDayPoint {
   uniqueVisitors: number;
   mobileViews: number;
   desktopViews: number;
-  socialClicks: number;
 }
 
 export interface AnalyticsSourceItem {
@@ -95,9 +94,8 @@ export interface AnalyticsSocialClickItem {
 }
 
 export interface AnalyticsSocialSummary {
-  totalWindow: number;
-  today: number;
   allTime: number;
+  firstDay: string | null;
   byPlacement: {
     header: number;
     footer: number;

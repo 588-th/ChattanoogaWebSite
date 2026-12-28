@@ -529,6 +529,12 @@ export function createApiApp(db: ClubDatabase, options: ServerOptions = {}) {
       ? (rawPlacement as SocialClickPlacement)
       : 'other';
 
+    const visitorHash = crypto
+      .createHmac('sha256', analyticsSalt)
+      .update(`social|${clientIp}|${ua}`)
+      .digest('hex')
+      .slice(0, 24);
+
     try {
       const socialLink = db.getSocialLinkById(rawSocialId);
       if (!socialLink) {
@@ -540,6 +546,7 @@ export function createApiApp(db: ClubDatabase, options: ServerOptions = {}) {
         socialId: socialLink.id,
         socialName: socialLink.name,
         placement,
+        visitorHash,
       });
     } catch {
       // Never break user navigation on analytics write errors

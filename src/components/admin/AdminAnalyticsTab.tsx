@@ -350,8 +350,7 @@ export function AnalyticsTab({ onStatus, onFooterActionChange }: AdminTabProps) 
                       {formatDayFull(selectedDay.day)}
                     </span>
                     : {formatNum(selectedDay.uniqueVisitors)} уник.,{' '}
-                    {formatNum(selectedDay.views)} просм.,{' '}
-                    {formatNum(selectedDay.socialClicks)} перех. в соцсети
+                    {formatNum(selectedDay.views)} просм.
                   </p>
                 )}
               </div>
@@ -374,7 +373,7 @@ export function AnalyticsTab({ onStatus, onFooterActionChange }: AdminTabProps) 
             />
           </div>
 
-          {/* Social clicks breakdown */}
+          {/* All-time unique social clicks breakdown */}
           <div
             data-testid="analytics-social-clicks"
             className="rounded-xl border border-[#E5DFD5] bg-white p-5"
@@ -383,34 +382,32 @@ export function AnalyticsTab({ onStatus, onFooterActionChange }: AdminTabProps) 
               <div>
                 <h4 className="flex items-center gap-1.5 text-sm font-bold text-[#1A1714]">
                   <ArrowUpRight className="h-4 w-4 text-[#E37A09]" />
-                  Переходы в соцсети ({data.daysWindow} дн.)
+                  Уникальные переходы в соцсети (за всё время)
                 </h4>
                 <p className="mt-0.5 text-xs text-[#5C554D]">
-                  Клики по ссылкам соцсетей в шапке, подвале и окне политики
+                  Учитывается только первый переход каждого уникального посетителя по каждой соцсети
                 </p>
               </div>
 
-              <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1 sm:text-right">
-                <div>
-                  <span
-                    data-testid="analytics-social-total"
-                    className="font-display text-xl font-bold tabular-nums text-[#1A1714]"
-                  >
-                    {formatNum(data.socialClicks.totalWindow)}
-                  </span>
-                  <span className="ml-1.5 text-xs text-[#5C554D]">за {data.daysWindow} дн.</span>
-                </div>
-                <span className="text-xs text-[#7A7269]">
-                  сегодня: <strong className="font-mono text-[#1A1714]">{formatNum(data.socialClicks.today)}</strong>
-                  {' · '}
-                  всего: <strong className="font-mono text-[#1A1714]">{formatNum(data.socialClicks.allTime)}</strong>
+              <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 sm:text-right">
+                <span
+                  data-testid="analytics-social-total"
+                  className="font-display text-xl font-bold tabular-nums text-[#1A1714]"
+                >
+                  {formatNum(data.socialClicks.allTime)}
+                </span>
+                <span className="text-xs text-[#5C554D]">
+                  уник.
+                  {data.socialClicks.firstDay
+                    ? ` с ${formatDayShort(data.socialClicks.firstDay)}`
+                    : ''}
                 </span>
               </div>
             </div>
 
-            {data.socialClicks.totalWindow === 0 ? (
+            {data.socialClicks.allTime === 0 ? (
               <p className="mt-3 text-xs text-[#7A7269]">
-                Пока нет переходов в соцсети за выбранный период.
+                Пока нет переходов в соцсети.
               </p>
             ) : (
               <>
@@ -440,8 +437,8 @@ export function AnalyticsTab({ onStatus, onFooterActionChange }: AdminTabProps) 
                 <div className="mt-3.5 space-y-3">
                   {data.socialClicks.items.map((item) => {
                     const pct =
-                      data.socialClicks.totalWindow > 0
-                        ? Math.round((item.clicks / data.socialClicks.totalWindow) * 100)
+                      data.socialClicks.allTime > 0
+                        ? Math.round((item.clicks / data.socialClicks.allTime) * 100)
                         : 0;
                     const placementParts: string[] = [];
                     if (item.headerClicks > 0) {
