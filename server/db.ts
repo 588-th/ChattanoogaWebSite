@@ -98,6 +98,25 @@ export type AuditRollbackResult =
   | { ok: false; code: 'not_found' | 'not_rollbackable' | 'already_rolled_back' };
 
 export type SocialClickPlacement = 'header' | 'footer' | 'privacy' | 'other';
+export type AnalyticsPeriod = number | 'all';
+export type EngagementKind = 'section' | 'action';
+
+export const ENGAGEMENT_SECTION_TARGETS = [
+  'intake',
+  'schedule',
+  'venues',
+  'events',
+  'gallery',
+  'faq',
+  'signup',
+] as const;
+
+export const ENGAGEMENT_ACTION_TARGETS = [
+  'venue_map',
+  'gallery_open',
+  'faq_open',
+  'announcement_click',
+] as const;
 
 export interface AnalyticsDayPoint {
   day: string;
@@ -105,6 +124,8 @@ export interface AnalyticsDayPoint {
   uniqueVisitors: number;
   mobileViews: number;
   desktopViews: number;
+  socialClicks: number;
+  applications: number;
 }
 
 export interface AnalyticsSourceItem {
@@ -122,6 +143,10 @@ export interface AnalyticsSocialClickItem {
 }
 
 export interface AnalyticsSocialSummary {
+  today: number;
+  last7Days: number;
+  last30Days: number;
+  windowTotal: number;
   allTime: number;
   firstDay: string | null;
   byPlacement: {
@@ -132,8 +157,48 @@ export interface AnalyticsSocialSummary {
   items: AnalyticsSocialClickItem[];
 }
 
+export interface AnalyticsApplicationsSummary {
+  today: number;
+  last7Days: number;
+  last30Days: number;
+  windowTotal: number;
+  allTime: number;
+  firstDay: string | null;
+  windowUniqueVisitors: number;
+  conversionRatePct: number;
+  socialConversionRatePct: number;
+  partnerSplit: {
+    solo: number;
+    pair: number;
+  };
+  byDirection: Array<{ direction: string; count: number }>;
+}
+
+export interface AnalyticsUtmItem {
+  source: string;
+  medium: string;
+  campaign: string;
+  views: number;
+  uniqueVisitors: number;
+  applications: number;
+  conversionRatePct: number;
+}
+
+export interface AnalyticsEngagementItem {
+  target: string;
+  uniqueVisitors: number;
+  totalEvents: number;
+  reachPct: number;
+}
+
+export interface AnalyticsEngagementSummary {
+  sections: AnalyticsEngagementItem[];
+  actions: AnalyticsEngagementItem[];
+}
+
 export interface AnalyticsSummary {
   daysWindow: number;
+  isAllTime: boolean;
   today: { views: number; uniqueVisitors: number };
   last7Days: { views: number; uniqueVisitors: number };
   last30Days: { views: number; uniqueVisitors: number };
@@ -142,6 +207,9 @@ export interface AnalyticsSummary {
   daily: AnalyticsDayPoint[];
   topSources: AnalyticsSourceItem[];
   socialClicks: AnalyticsSocialSummary;
+  applications: AnalyticsApplicationsSummary;
+  utmCampaigns: AnalyticsUtmItem[];
+  engagement: AnalyticsEngagementSummary;
 }
 
 export interface ClubDatabase {
@@ -212,6 +280,9 @@ export interface ClubDatabase {
     visitorHash: string;
     isMobile: boolean;
     source: string;
+    utmSource?: string;
+    utmMedium?: string;
+    utmCampaign?: string;
   }): void;
   recordSocialClick(input: {
     day: string;
@@ -220,7 +291,13 @@ export interface ClubDatabase {
     placement: SocialClickPlacement;
     visitorHash: string;
   }): void;
-  getAnalyticsSummary(days?: number, todayDay?: string): AnalyticsSummary;
+  recordEngagement(input: {
+    day: string;
+    kind: EngagementKind;
+    target: string;
+    visitorHash: string;
+  }): void;
+  getAnalyticsSummary(period?: AnalyticsPeriod, todayDay?: string): AnalyticsSummary;
   resetAnalytics(): void;
   createIntakeApplication(input: {
     id: string;
@@ -229,6 +306,9 @@ export interface ClubDatabase {
     direction: string;
     partnerMode: ApplicationPartnerMode;
     comment: string;
+    utmSource?: string;
+    utmMedium?: string;
+    utmCampaign?: string;
   }): IntakeApplicationRecord;
   listIntakeApplications(status?: ApplicationStatus): IntakeApplicationRecord[];
   getIntakeApplicationById(id: string): IntakeApplicationRecord | null;
@@ -462,6 +542,43 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
       PRIMARY KEY (social_id, visitor_hash)
     );
 
+    CREATE INDEX IF NOT EXISTS idx_social_unique_clicks_first_day
+      ON social_unique_clicks (first_day);
+
+    CREATE TABLE IF NOT EXISTS visit_daily_utm (
+      day TEXT NOT NULL,
+      utm_source TEXT NOT NULL,
+      utm_medium TEXT NOT NULL,
+      utm_campaign TEXT NOT NULL,
+      views INTEGER NOT NULL DEFAULT 0,
+      unique_visitors INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (day, utm_source, utm_medium, utm_campaign)
+    );
+
+    CREATE TABLE IF NOT EXISTS visit_daily_utm_visitors (
+      day TEXT NOT NULL,
+      utm_key TEXT NOT NULL,
+      visitor_hash TEXT NOT NULL,
+      PRIMARY KEY (day, utm_key, visitor_hash)
+    );
+
+    CREATE TABLE IF NOT EXISTS engagement_daily_stats (
+      day TEXT NOT NULL,
+      kind TEXT NOT NULL CHECK (kind IN ('section', 'action')),
+      target TEXT NOT NULL,
+      unique_visitors INTEGER NOT NULL DEFAULT 0,
+      total_events INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (day, kind, target)
+    );
+
+    CREATE TABLE IF NOT EXISTS engagement_daily_visitors (
+      day TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      target TEXT NOT NULL,
+      visitor_hash TEXT NOT NULL,
+      PRIMARY KEY (day, kind, target, visitor_hash)
+    );
+
     CREATE TABLE IF NOT EXISTS intake_applications (
       id TEXT PRIMARY KEY,
       name TEXT NOT NULL,
@@ -471,6 +588,9 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
       comment TEXT NOT NULL DEFAULT '',
       status TEXT NOT NULL DEFAULT 'new',
       admin_note TEXT NOT NULL DEFAULT '',
+      utm_source TEXT NOT NULL DEFAULT '',
+      utm_medium TEXT NOT NULL DEFAULT '',
+      utm_campaign TEXT NOT NULL DEFAULT '',
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
@@ -515,6 +635,9 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
   ensureColumn('audit_logs', 'rollback_payload', "TEXT NOT NULL DEFAULT ''");
   ensureColumn('audit_logs', 'rolled_back_at', 'TEXT');
   ensureColumn('audit_logs', 'rolled_back_by', 'TEXT');
+  ensureColumn('intake_applications', 'utm_source', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn('intake_applications', 'utm_medium', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn('intake_applications', 'utm_campaign', "TEXT NOT NULL DEFAULT ''");
 
   if (addedHeroImages) {
     const existingCfg = db
@@ -797,9 +920,48 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
       social_id, visitor_hash, social_name, placement, first_day
     ) VALUES (?, ?, ?, ?, ?)`,
   );
+  const countDayUtmStmt = db.prepare(
+    `SELECT COUNT(*) as cnt FROM visit_daily_utm WHERE day = ?`,
+  );
+  const findDayUtmStmt = db.prepare(
+    `SELECT 1 FROM visit_daily_utm WHERE day = ? AND utm_source = ? AND utm_medium = ? AND utm_campaign = ?`,
+  );
+  const insertDailyUtmVisitorStmt = db.prepare(
+    `INSERT OR IGNORE INTO visit_daily_utm_visitors (day, utm_key, visitor_hash) VALUES (?, ?, ?)`,
+  );
+  const upsertDailyUtmStmt = db.prepare(
+    `INSERT INTO visit_daily_utm (day, utm_source, utm_medium, utm_campaign, views, unique_visitors)
+     VALUES (?, ?, ?, ?, 1, ?)
+     ON CONFLICT(day, utm_source, utm_medium, utm_campaign) DO UPDATE SET
+       views = views + 1,
+       unique_visitors = unique_visitors + excluded.unique_visitors`,
+  );
+  const insertDailyEngagementVisitorStmt = db.prepare(
+    `INSERT OR IGNORE INTO engagement_daily_visitors (day, kind, target, visitor_hash)
+     VALUES (?, ?, ?, ?)`,
+  );
+  const upsertDailyEngagementStmt = db.prepare(
+    `INSERT INTO engagement_daily_stats (day, kind, target, unique_visitors, total_events)
+     VALUES (?, ?, ?, ?, 1)
+     ON CONFLICT(day, kind, target) DO UPDATE SET
+       unique_visitors = unique_visitors + excluded.unique_visitors,
+       total_events = total_events + 1`,
+  );
   const pruneOldVisitorsStmt = db.prepare(
     `DELETE FROM visit_daily_visitors WHERE day < date(?, '-90 days')`,
   );
+  const pruneOldUtmVisitorsStmt = db.prepare(
+    `DELETE FROM visit_daily_utm_visitors WHERE day < date(?, '-90 days')`,
+  );
+  const pruneOldEngagementVisitorsStmt = db.prepare(
+    `DELETE FROM engagement_daily_visitors WHERE day < date(?, '-90 days')`,
+  );
+  const permDayFormatter = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Yekaterinburg',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  });
   let lastPrunedVisitorDay = '';
 
   const saveSiteConfig = (config: SiteConfigData) => {
@@ -1797,6 +1959,9 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
       visitorHash: string;
       isMobile: boolean;
       source: string;
+      utmSource?: string;
+      utmMedium?: string;
+      utmCampaign?: string;
     }): void {
       const recordTx = db.transaction(() => {
         const visitorInsert = insertDailyVisitorStmt.run(input.day, input.visitorHash);
@@ -1813,9 +1978,31 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
 
         upsertDayReferrerStmt.run(input.day, normalizedSource);
 
+        const utmSource = (input.utmSource ?? '').trim();
+        const utmMedium = (input.utmMedium ?? '').trim();
+        const utmCampaign = (input.utmCampaign ?? '').trim();
+        if (utmSource || utmCampaign) {
+          const utmCountRow = countDayUtmStmt.get(input.day) as { cnt: number };
+          const existingUtm = findDayUtmStmt.get(input.day, utmSource, utmMedium, utmCampaign);
+          if (existingUtm || utmCountRow.cnt < 50) {
+            const utmKey = `${utmSource}|${utmMedium}|${utmCampaign}`;
+            const utmVis = insertDailyUtmVisitorStmt.run(input.day, utmKey, input.visitorHash);
+            const isNewUtmUnique = utmVis.changes === 1 ? 1 : 0;
+            upsertDailyUtmStmt.run(
+              input.day,
+              utmSource,
+              utmMedium,
+              utmCampaign,
+              isNewUtmUnique,
+            );
+          }
+        }
+
         // Prune expired daily visitor hashes at most once per calendar day
         if (lastPrunedVisitorDay !== input.day) {
           pruneOldVisitorsStmt.run(input.day);
+          pruneOldUtmVisitorsStmt.run(input.day);
+          pruneOldEngagementVisitorsStmt.run(input.day);
           lastPrunedVisitorDay = input.day;
         }
       });
@@ -1838,23 +2025,122 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
       );
     },
 
-    getAnalyticsSummary(days = 30, todayDay?: string): AnalyticsSummary {
-      const clampedDays = Math.min(Math.max(Math.floor(days || 30), 7), 90);
+    recordEngagement(input: {
+      day: string;
+      kind: EngagementKind;
+      target: string;
+      visitorHash: string;
+    }): void {
+      const recordTx = db.transaction(() => {
+        const vis = insertDailyEngagementVisitorStmt.run(
+          input.day,
+          input.kind,
+          input.target,
+          input.visitorHash,
+        );
+        const isNew = vis.changes === 1 ? 1 : 0;
+        upsertDailyEngagementStmt.run(input.day, input.kind, input.target, isNew);
+      });
+      recordTx();
+    },
+
+    getAnalyticsSummary(period: AnalyticsPeriod = 30, todayDay?: string): AnalyticsSummary {
+      const isAllTime = period === 'all';
       const today =
         todayDay && /^\d{4}-\d{2}-\d{2}$/.test(todayDay)
           ? todayDay
-          : new Intl.DateTimeFormat('en-CA', {
-              timeZone: 'Asia/Yekaterinburg',
-              year: 'numeric',
-              month: '2-digit',
-              day: '2-digit',
-            }).format(new Date());
+          : permDayFormatter.format(new Date());
 
       const shiftDay = (baseDay: string, deltaDays: number): string => {
         const [y, m, d] = baseDay.split('-').map(Number);
         const dt = new Date(Date.UTC(y, m - 1, d + deltaDays));
         return dt.toISOString().slice(0, 10);
       };
+
+      const parseDayMs = (dayStr: string): number => {
+        const [y, m, d] = dayStr.split('-').map(Number);
+        return Date.UTC(y, m - 1, d);
+      };
+
+      const toPermDay = (isoStr: string): string | null => {
+        const dt = new Date(isoStr);
+        if (Number.isNaN(dt.getTime())) return null;
+        return permDayFormatter.format(dt);
+      };
+
+      const allRow = db
+        .prepare(
+          `SELECT COALESCE(SUM(views), 0) as views,
+                  COALESCE(SUM(unique_visitors), 0) as uniq,
+                  MIN(day) as first_day
+           FROM visit_daily_stats`,
+        )
+        .get() as { views: number; uniq: number; first_day: string | null };
+
+      const socialMetaRow = db
+        .prepare(
+          `SELECT COUNT(*) as total_clicks,
+                  MIN(first_day) as first_day
+           FROM social_unique_clicks`,
+        )
+        .get() as { total_clicks: number; first_day: string | null };
+
+      const allAppRows = db
+        .prepare(
+          `SELECT created_at, direction, partner_mode, utm_source, utm_medium, utm_campaign
+           FROM intake_applications`,
+        )
+        .all() as Array<{
+        created_at: string;
+        direction: string;
+        partner_mode: string;
+        utm_source: string;
+        utm_medium: string;
+        utm_campaign: string;
+      }>;
+
+      const parsedApps: Array<{
+        day: string;
+        direction: string;
+        partnerMode: 'solo' | 'pair';
+        utmSource: string;
+        utmMedium: string;
+        utmCampaign: string;
+      }> = [];
+      let earliestAppDay: string | null = null;
+      for (const row of allAppRows) {
+        const day = toPermDay(String(row.created_at ?? ''));
+        if (!day) continue;
+        if (!earliestAppDay || day < earliestAppDay) {
+          earliestAppDay = day;
+        }
+        parsedApps.push({
+          day,
+          direction: String(row.direction ?? ''),
+          partnerMode: row.partner_mode === 'pair' ? 'pair' : 'solo',
+          utmSource: String(row.utm_source ?? '').trim(),
+          utmMedium: String(row.utm_medium ?? '').trim(),
+          utmCampaign: String(row.utm_campaign ?? '').trim(),
+        });
+      }
+
+      const validFirstDays = [allRow.first_day, socialMetaRow.first_day, earliestAppDay].filter(
+        (d): d is string => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d) && d <= today,
+      );
+      const earliestDay =
+        validFirstDays.length > 0 ? validFirstDays.sort()[0] : null;
+
+      let clampedDays: number;
+      if (isAllTime) {
+        if (earliestDay) {
+          const spanDays = Math.floor((parseDayMs(today) - parseDayMs(earliestDay)) / 86_400_000) + 1;
+          clampedDays = Math.min(3650, Math.max(7, spanDays));
+        } else {
+          clampedDays = 30;
+        }
+      } else {
+        clampedDays = Math.min(Math.max(Math.floor(period || 30), 7), 90);
+      }
 
       const startWindow = shiftDay(today, -(clampedDays - 1));
       const start7 = shiftDay(today, -6);
@@ -1875,6 +2161,66 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
         desktop_views: number;
       }>;
 
+      const socialDailyRows = db
+        .prepare(
+          `SELECT first_day as day, COUNT(*) as total_clicks
+           FROM social_unique_clicks
+           WHERE first_day >= ? AND first_day <= ?
+           GROUP BY first_day`,
+        )
+        .all(startWindow, today) as Array<{ day: string; total_clicks: number }>;
+
+      const socialByDay = new Map<string, number>();
+      for (const row of socialDailyRows) {
+        socialByDay.set(String(row.day), Number(row.total_clicks));
+      }
+
+      const appsByDay = new Map<string, number>();
+      let appsToday = 0;
+      let apps7 = 0;
+      let apps30 = 0;
+      let appsWindow = 0;
+      let partnerSolo = 0;
+      let partnerPair = 0;
+      const directionCounts = new Map<string, number>();
+      const utmAppCounts = new Map<string, { source: string; medium: string; campaign: string; count: number }>();
+
+      for (const app of parsedApps) {
+        if (app.day === today) appsToday += 1;
+        if (app.day >= start7 && app.day <= today) apps7 += 1;
+        if (app.day >= start30 && app.day <= today) apps30 += 1;
+        if (app.day >= startWindow && app.day <= today) {
+          appsWindow += 1;
+          appsByDay.set(app.day, (appsByDay.get(app.day) ?? 0) + 1);
+          if (app.partnerMode === 'pair') {
+            partnerPair += 1;
+          } else {
+            partnerSolo += 1;
+          }
+          const dirParts = app.direction
+            .split(',')
+            .map((part) => part.trim())
+            .filter(Boolean);
+          for (const dir of dirParts) {
+            directionCounts.set(dir, (directionCounts.get(dir) ?? 0) + 1);
+          }
+          if (app.utmSource || app.utmCampaign) {
+            const utmKey = `${app.utmSource}|${app.utmMedium}|${app.utmCampaign}`;
+            const cur = utmAppCounts.get(utmKey);
+            if (cur) {
+              cur.count += 1;
+            } else {
+              utmAppCounts.set(utmKey, {
+                source: app.utmSource,
+                medium: app.utmMedium,
+                campaign: app.utmCampaign,
+                count: 1,
+              });
+            }
+          }
+        }
+      }
+
       const byDay = new Map<string, AnalyticsDayPoint>();
       for (const row of windowRows) {
         byDay.set(row.day, {
@@ -1883,12 +2229,15 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
           uniqueVisitors: Number(row.unique_visitors),
           mobileViews: Number(row.mobile_views),
           desktopViews: Number(row.desktop_views),
+          socialClicks: socialByDay.get(row.day) ?? 0,
+          applications: appsByDay.get(row.day) ?? 0,
         });
       }
 
       const daily: AnalyticsDayPoint[] = [];
       let mobileViews = 0;
       let desktopViews = 0;
+      let windowUniqueVisitors = 0;
       for (let i = clampedDays - 1; i >= 0; i -= 1) {
         const dayKey = shiftDay(today, -i);
         const point = byDay.get(dayKey) ?? {
@@ -1897,10 +2246,13 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
           uniqueVisitors: 0,
           mobileViews: 0,
           desktopViews: 0,
+          socialClicks: socialByDay.get(dayKey) ?? 0,
+          applications: appsByDay.get(dayKey) ?? 0,
         };
         daily.push(point);
         mobileViews += point.mobileViews;
         desktopViews += point.desktopViews;
+        windowUniqueVisitors += point.uniqueVisitors;
       }
 
       const sumRange = (fromDay: string): { views: number; uniqueVisitors: number } => {
@@ -1914,18 +2266,20 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
         return { views: Number(row.views), uniqueVisitors: Number(row.uniq) };
       };
 
+      const countSocialRange = (fromDay: string): number => {
+        const row = db
+          .prepare(
+            `SELECT COUNT(*) as cnt
+             FROM social_unique_clicks
+             WHERE first_day >= ? AND first_day <= ?`,
+          )
+          .get(fromDay, today) as { cnt: number };
+        return Number(row.cnt);
+      };
+
       const todayStats = byDay.get(today)
         ? { views: byDay.get(today)!.views, uniqueVisitors: byDay.get(today)!.uniqueVisitors }
         : sumRange(today);
-
-      const allRow = db
-        .prepare(
-          `SELECT COALESCE(SUM(views), 0) as views,
-                  COALESCE(SUM(unique_visitors), 0) as uniq,
-                  MIN(day) as first_day
-           FROM visit_daily_stats`,
-        )
-        .get() as { views: number; uniq: number; first_day: string | null };
 
       const topSourcesRows = db
         .prepare(
@@ -1938,7 +2292,7 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
         )
         .all(startWindow, today) as Array<{ source: string; total_views: number }>;
 
-      const socialAllTimeRows = db
+      const socialWindowRows = db
         .prepare(
           `SELECT suc.social_id,
                   COALESCE(sl.name, MAX(suc.social_name)) as resolved_name,
@@ -1948,9 +2302,10 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
                   SUM(CASE WHEN suc.placement NOT IN ('header', 'footer') THEN 1 ELSE 0 END) as other_clicks
            FROM social_unique_clicks suc
            LEFT JOIN social_links sl ON sl.id = suc.social_id
+           WHERE suc.first_day >= ? AND suc.first_day <= ?
            GROUP BY suc.social_id`,
         )
-        .all() as Array<{
+        .all(startWindow, today) as Array<{
         social_id: string;
         resolved_name: string;
         total_clicks: number;
@@ -1958,10 +2313,6 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
         footer_clicks: number;
         other_clicks: number;
       }>;
-
-      const socialMetaRow = db
-        .prepare(`SELECT MIN(first_day) as first_day FROM social_unique_clicks`)
-        .get() as { first_day: string | null };
 
       const configuredSocials = selectSocialLinksStmt.all() as Array<{
         id: string;
@@ -1981,17 +2332,17 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
         });
       }
 
-      let socialAllTimeTotal = 0;
+      let socialWindowTotal = 0;
       let socialHeaderTotal = 0;
       let socialFooterTotal = 0;
       let socialOtherTotal = 0;
 
-      for (const row of socialAllTimeRows) {
+      for (const row of socialWindowRows) {
         const clicks = Number(row.total_clicks);
         const headerClicks = Number(row.header_clicks);
         const footerClicks = Number(row.footer_clicks);
         const otherClicks = Number(row.other_clicks);
-        socialAllTimeTotal += clicks;
+        socialWindowTotal += clicks;
         socialHeaderTotal += headerClicks;
         socialFooterTotal += footerClicks;
         socialOtherTotal += otherClicks;
@@ -2017,8 +2368,125 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
         return a.name.localeCompare(b.name, 'ru');
       });
 
+      // UTM campaigns aggregation (merged with attributed intake applications)
+      const utmRows = db
+        .prepare(
+          `SELECT utm_source, utm_medium, utm_campaign,
+                  SUM(views) as total_views,
+                  SUM(unique_visitors) as total_uniq
+           FROM visit_daily_utm
+           WHERE day >= ? AND day <= ?
+           GROUP BY utm_source, utm_medium, utm_campaign`,
+        )
+        .all(startWindow, today) as Array<{
+        utm_source: string;
+        utm_medium: string;
+        utm_campaign: string;
+        total_views: number;
+        total_uniq: number;
+      }>;
+
+      const utmMap = new Map<string, AnalyticsUtmItem>();
+      for (const row of utmRows) {
+        const source = String(row.utm_source ?? '');
+        const medium = String(row.utm_medium ?? '');
+        const campaign = String(row.utm_campaign ?? '');
+        const key = `${source}|${medium}|${campaign}`;
+        const uniqueVisitors = Number(row.total_uniq);
+        const views = Number(row.total_views);
+        const appEntry = utmAppCounts.get(key);
+        const applications = appEntry?.count ?? 0;
+        const conversionRatePct =
+          uniqueVisitors > 0
+            ? Math.min(100, Math.round((applications / uniqueVisitors) * 1000) / 10)
+            : 0;
+        utmMap.set(key, {
+          source,
+          medium,
+          campaign,
+          views,
+          uniqueVisitors,
+          applications,
+          conversionRatePct,
+        });
+      }
+      for (const [key, appEntry] of utmAppCounts.entries()) {
+        if (!utmMap.has(key)) {
+          utmMap.set(key, {
+            source: appEntry.source,
+            medium: appEntry.medium,
+            campaign: appEntry.campaign,
+            views: 0,
+            uniqueVisitors: 0,
+            applications: appEntry.count,
+            conversionRatePct: 0,
+          });
+        }
+      }
+      const utmCampaigns = Array.from(utmMap.values())
+        .sort((a, b) => {
+          if (b.uniqueVisitors !== a.uniqueVisitors) return b.uniqueVisitors - a.uniqueVisitors;
+          if (b.applications !== a.applications) return b.applications - a.applications;
+          return b.views - a.views;
+        })
+        .slice(0, 20);
+
+      // Section scroll-depth & page action engagement
+      const engagementRows = db
+        .prepare(
+          `SELECT kind, target,
+                  SUM(unique_visitors) as total_uniq,
+                  SUM(total_events) as total_events
+           FROM engagement_daily_stats
+           WHERE day >= ? AND day <= ?
+           GROUP BY kind, target`,
+        )
+        .all(startWindow, today) as Array<{
+        kind: string;
+        target: string;
+        total_uniq: number;
+        total_events: number;
+      }>;
+
+      const engagementLookup = new Map<string, { uniqueVisitors: number; totalEvents: number }>();
+      for (const row of engagementRows) {
+        engagementLookup.set(`${row.kind}:${row.target}`, {
+          uniqueVisitors: Number(row.total_uniq),
+          totalEvents: Number(row.total_events),
+        });
+      }
+
+      const buildEngagementList = (
+        kind: EngagementKind,
+        targets: readonly string[],
+      ): AnalyticsEngagementItem[] =>
+        targets.map((target) => {
+          const hit = engagementLookup.get(`${kind}:${target}`);
+          const uniqueVisitors = hit?.uniqueVisitors ?? 0;
+          const totalEvents = hit?.totalEvents ?? 0;
+          const reachPct =
+            windowUniqueVisitors > 0
+              ? Math.min(100, Math.round((uniqueVisitors / windowUniqueVisitors) * 100))
+              : 0;
+          return { target, uniqueVisitors, totalEvents, reachPct };
+        });
+
+      const byDirection = Array.from(directionCounts.entries())
+        .map(([direction, count]) => ({ direction, count }))
+        .sort((a, b) => b.count - a.count || a.direction.localeCompare(b.direction, 'ru'));
+
+      const conversionRatePct =
+        windowUniqueVisitors > 0
+          ? Math.min(100, Math.round((appsWindow / windowUniqueVisitors) * 1000) / 10)
+          : 0;
+      const socialConversionRatePct =
+        windowUniqueVisitors > 0
+          ? Math.min(100, Math.round((socialWindowTotal / windowUniqueVisitors) * 1000) / 10)
+          : 0;
+
       return {
         daysWindow: clampedDays,
+        isAllTime,
         today: todayStats,
         last7Days: sumRange(start7),
         last30Days: sumRange(start30),
@@ -2034,7 +2502,11 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
           views: Number(r.total_views),
         })),
         socialClicks: {
-          allTime: socialAllTimeTotal,
+          today: socialByDay.get(today) ?? countSocialRange(today),
+          last7Days: countSocialRange(start7),
+          last30Days: countSocialRange(start30),
+          windowTotal: socialWindowTotal,
+          allTime: Number(socialMetaRow.total_clicks),
           firstDay: socialMetaRow.first_day ? String(socialMetaRow.first_day) : null,
           byPlacement: {
             header: socialHeaderTotal,
@@ -2042,6 +2514,27 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
             other: socialOtherTotal,
           },
           items: socialItems,
+        },
+        applications: {
+          today: appsToday,
+          last7Days: apps7,
+          last30Days: apps30,
+          windowTotal: appsWindow,
+          allTime: parsedApps.length,
+          firstDay: earliestAppDay,
+          windowUniqueVisitors,
+          conversionRatePct,
+          socialConversionRatePct,
+          partnerSplit: {
+            solo: partnerSolo,
+            pair: partnerPair,
+          },
+          byDirection,
+        },
+        utmCampaigns,
+        engagement: {
+          sections: buildEngagementList('section', ENGAGEMENT_SECTION_TARGETS),
+          actions: buildEngagementList('action', ENGAGEMENT_ACTION_TARGETS),
         },
       };
     },
@@ -2051,7 +2544,11 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
         db.prepare(`DELETE FROM visit_daily_stats`).run();
         db.prepare(`DELETE FROM visit_daily_visitors`).run();
         db.prepare(`DELETE FROM visit_daily_referrers`).run();
+        db.prepare(`DELETE FROM visit_daily_utm`).run();
+        db.prepare(`DELETE FROM visit_daily_utm_visitors`).run();
         db.prepare(`DELETE FROM social_unique_clicks`).run();
+        db.prepare(`DELETE FROM engagement_daily_stats`).run();
+        db.prepare(`DELETE FROM engagement_daily_visitors`).run();
       });
       resetTx();
     },
@@ -2060,8 +2557,9 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
       const ts = nowIso();
       db.prepare(
         `INSERT INTO intake_applications (
-          id, name, contact, direction, partner_mode, comment, status, admin_note, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, 'new', '', ?, ?)`,
+          id, name, contact, direction, partner_mode, comment, status, admin_note,
+          utm_source, utm_medium, utm_campaign, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, 'new', '', ?, ?, ?, ?, ?)`,
       ).run(
         input.id,
         input.name,
@@ -2069,6 +2567,9 @@ export function createClubDatabase(dbPath: string): ClubDatabase {
         input.direction,
         input.partnerMode,
         input.comment,
+        (input.utmSource ?? '').trim(),
+        (input.utmMedium ?? '').trim(),
+        (input.utmCampaign ?? '').trim(),
         ts,
         ts,
       );

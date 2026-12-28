@@ -934,8 +934,14 @@ test('built-in visitor analytics counts visits, deduplicates uniques, filters bo
       assert.equal(clickRes.status, 204);
     }
 
-    // Historical click from >1 year ago must still be included in all-time unique stats,
-    // and repeating the same visitorHash on a later day must not increment the counter
+    // Historical visit & click from >1 year ago to verify days=all spans full history
+    // and repeating the same visitorHash on a later day does not increment social counter
+    db.recordPageVisit({
+      day: '2025-01-05',
+      visitorHash: 'historical-visit-hash-1',
+      isMobile: true,
+      source: 'Яндекс',
+    });
     db.recordSocialClick({
       day: '2025-01-10',
       socialId: firstSocial.id,
@@ -951,13 +957,14 @@ test('built-in visitor analytics counts visits, deduplicates uniques, filters bo
       visitorHash: 'historical-visitor-hash-1',
     });
 
-    // Regular admin can read analytics (7-day window still shows all-time unique social clicks)
+    // Regular admin can read analytics (7-day window)
     const statsRes = await fetch(`${baseUrl}/api/admin/analytics?days=7`, {
       headers: { Authorization: `Bearer ${editor.token}` },
     });
     assert.equal(statsRes.status, 200);
     const stats = await statsRes.json();
     assert.equal(stats.daysWindow, 7);
+    assert.equal(stats.isAllTime, false);
     assert.equal(stats.daily.length, 7);
     assert.equal(stats.today.views, 3);
     assert.equal(stats.today.uniqueVisitors, 2);
@@ -969,18 +976,46 @@ test('built-in visitor analytics counts visits, deduplicates uniques, filters bo
     assert.equal(JSON.stringify(stats).includes('javascript:'), false);
     assert.equal(JSON.stringify(stats).includes('<script>'), false);
 
+    // 7-day window social clicks vs all-time KPI
+    assert.equal(stats.socialClicks.today, 4);
+    assert.equal(stats.socialClicks.last7Days, 4);
+    assert.equal(stats.socialClicks.last30Days, 4);
+    assert.equal(stats.socialClicks.windowTotal, 4);
+    assert.equal(stats.socialClicks.allTime, 5);
+    assert.equal(stats.socialClicks.firstDay, '2025-01-10');
+    assert.equal(stats.daily[stats.daily.length - 1].socialClicks, 4);
+    assert.equal(stats.socialClicks.byPlacement.header, 1);
+    assert.equal(stats.socialClicks.byPlacement.footer, 2);
+    assert.equal(stats.socialClicks.byPlacement.other, 1);
+
+    // All-time analytics (days=all) spans from earliest recorded day (2025-01-05) through today
+    const allStatsRes = await fetch(`${baseUrl}/api/admin/analytics?days=all`, {
+      headers: { Authorization: `Bearer ${editor.token}` },
+    });
+    assert.equal(allStatsRes.status, 200);
+    const allStats = await allStatsRes.json();
+    assert.equal(allStats.isAllTime, true);
+    assert.equal(allStats.daily.length, allStats.daysWindow);
+    assert.equal(allStats.daily[0].day, '2025-01-05');
+    assert.equal(allStats.daily[0].views, 1);
+    assert.equal(allStats.devices.mobileViews, 2);
+    assert.equal(allStats.devices.desktopViews, 2);
+    assert.ok(allStats.topSources.some((s: { source: string; views: number }) => s.source === 'Яндекс' && s.views === 1));
+    const jan10Point = allStats.daily.find((d: { day: string }) => d.day === '2025-01-10');
+    assert.equal(jan10Point?.socialClicks, 1);
+
     // All-time unique social click assertions:
     // firstSocial: desktopUa (header) + mobileUa (footer) + historical (header) = 3
     // secondSocial: desktopUa (footer) + mobileUa (other) = 2
-    assert.equal(stats.socialClicks.allTime, 5);
-    assert.equal(stats.socialClicks.firstDay, '2025-01-10');
-    assert.equal(stats.socialClicks.byPlacement.header, 2);
-    assert.equal(stats.socialClicks.byPlacement.footer, 2);
-    assert.equal(stats.socialClicks.byPlacement.other, 1);
-    const firstStat = stats.socialClicks.items.find(
+    assert.equal(allStats.socialClicks.windowTotal, 5);
+    assert.equal(allStats.socialClicks.allTime, 5);
+    assert.equal(allStats.socialClicks.byPlacement.header, 2);
+    assert.equal(allStats.socialClicks.byPlacement.footer, 2);
+    assert.equal(allStats.socialClicks.byPlacement.other, 1);
+    const firstStat = allStats.socialClicks.items.find(
       (i: { socialId: string }) => i.socialId === firstSocial.id,
     );
-    const secondStat = stats.socialClicks.items.find(
+    const secondStat = allStats.socialClicks.items.find(
       (i: { socialId: string }) => i.socialId === secondSocial.id,
     );
     assert.equal(firstStat.clicks, 3);
@@ -1006,6 +1041,8 @@ test('built-in visitor analytics counts visits, deduplicates uniques, filters bo
     const afterReset = await resetRes.json();
     assert.equal(afterReset.allTime.views, 0);
     assert.equal(afterReset.today.uniqueVisitors, 0);
+    assert.equal(afterReset.socialClicks.today, 0);
+    assert.equal(afterReset.socialClicks.windowTotal, 0);
     assert.equal(afterReset.socialClicks.allTime, 0);
     assert.equal(afterReset.socialClicks.firstDay, null);
 
@@ -1014,6 +1051,215 @@ test('built-in visitor analytics counts visits, deduplicates uniques, filters bo
     });
     const { logs } = await logsRes.json();
     assert.ok(logs.some((l: { action: string }) => l.action === 'analytics.reset'));
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    db.close();
+  }
+});
+
+test('analytics tracks conversion funnel, UTM attribution, and section/action engagement safely', async () => {
+  const db = createClubDatabase(':memory:');
+  const app = createApiApp(db, { adminPasswordEnv: '', sessionSecret: crypto.randomBytes(32) });
+  const server = await new Promise<ReturnType<typeof app.listen>>((resolve) => {
+    const srv = app.listen(0, '127.0.0.1', () => resolve(srv));
+  });
+
+  try {
+    const port = (server.address() as AddressInfo).port;
+    const baseUrl = `http://127.0.0.1:${port}`;
+
+    const ownerRes = await fetch(`${baseUrl}/api/auth/setup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'owner', displayName: 'Владелец', password: 'owner-password' }),
+    });
+    assert.equal(ownerRes.status, 201);
+    const owner = await ownerRes.json();
+
+    const contentRes = await fetch(`${baseUrl}/api/content`);
+    const content = await contentRes.json();
+    const firstSocial = content.socialLinks[0];
+    assert.ok(firstSocial);
+
+    const desktopUa = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0';
+    const mobileUa = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148';
+
+    // 1. Two visits from desktopUa with unsanitized UTM (same unique visitor -> 2 views, 1 unique)
+    for (let i = 0; i < 2; i++) {
+      const res = await fetch(`${baseUrl}/api/analytics/visit`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'User-Agent': desktopUa },
+        body: JSON.stringify({
+          referrer: 'https://vk.com/chattanooga_perm',
+          utmSource: 'VK <script>',
+          utmMedium: 'Post',
+          utmCampaign: 'Nabor Vesna!',
+        }),
+      });
+      assert.equal(res.status, 204);
+    }
+
+    // Second unique visitor (mobileUa) visits without UTM
+    const mobileVisitRes = await fetch(`${baseUrl}/api/analytics/visit`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'User-Agent': mobileUa },
+      body: JSON.stringify({ referrer: '' }),
+    });
+    assert.equal(mobileVisitRes.status, 204);
+
+    // One unique social click by desktopUa
+    const socialRes = await fetch(`${baseUrl}/api/analytics/social-click`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'User-Agent': desktopUa },
+      body: JSON.stringify({ socialId: firstSocial.id, placement: 'header' }),
+    });
+    assert.equal(socialRes.status, 204);
+
+    // 2. Submit applications: one with matching UTM & comma-separated directions (pair), one organic (solo)
+    const app1Res = await fetch(`${baseUrl}/api/applications`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'User-Agent': desktopUa },
+      body: JSON.stringify({
+        name: 'Иван Петров',
+        contact: '@ivan_swing',
+        direction: 'Линди-хоп, Бальбоа',
+        partnerMode: 'pair',
+        consentAccepted: true,
+        utmSource: 'VK <script>',
+        utmMedium: 'Post',
+        utmCampaign: 'Nabor Vesna!',
+      }),
+    });
+    assert.equal(app1Res.status, 201);
+
+    const app2Res = await fetch(`${baseUrl}/api/applications`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'User-Agent': mobileUa },
+      body: JSON.stringify({
+        name: 'Мария Смирнова',
+        contact: '+79991112233',
+        direction: 'Линди-хоп',
+        partnerMode: 'solo',
+        consentAccepted: true,
+      }),
+    });
+    assert.equal(app2Res.status, 201);
+
+    // 3. Engagement events: bot, admin, invalid targets must be ignored
+    const botEngRes = await fetch(`${baseUrl}/api/analytics/engagement`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'User-Agent': 'YandexBot/3.0' },
+      body: JSON.stringify({ kind: 'section', target: 'venues' }),
+    });
+    assert.equal(botEngRes.status, 204);
+
+    const adminEngRes = await fetch(`${baseUrl}/api/analytics/engagement`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'User-Agent': desktopUa,
+        Authorization: `Bearer ${owner.token}`,
+      },
+      body: JSON.stringify({ kind: 'action', target: 'venue_map' }),
+    });
+    assert.equal(adminEngRes.status, 204);
+
+    for (const bad of [
+      { kind: 'section', target: 'evil_section' },
+      { kind: 'action', target: 'hack_action' },
+      { kind: 'unknown', target: 'venues' },
+    ]) {
+      const badRes = await fetch(`${baseUrl}/api/analytics/engagement`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'User-Agent': desktopUa },
+        body: JSON.stringify(bad),
+      });
+      assert.equal(badRes.status, 204);
+    }
+
+    // Real engagement: desktopUa views 'venues' twice (unique=1, total=2) and clicks 'venue_map' twice (unique=1, total=2);
+    // mobileUa views 'venues' once (venues unique=2, total=3) and opens 'faq_open' once.
+    for (const evt of [
+      { kind: 'section', target: 'venues', ua: desktopUa },
+      { kind: 'section', target: 'venues', ua: desktopUa },
+      { kind: 'section', target: 'venues', ua: mobileUa },
+      { kind: 'action', target: 'venue_map', ua: desktopUa },
+      { kind: 'action', target: 'venue_map', ua: desktopUa },
+      { kind: 'action', target: 'faq_open', ua: mobileUa },
+    ]) {
+      const engRes = await fetch(`${baseUrl}/api/analytics/engagement`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'User-Agent': evt.ua },
+        body: JSON.stringify({ kind: evt.kind, target: evt.target }),
+      });
+      assert.equal(engRes.status, 204);
+    }
+
+    // 4. Verify analytics summary
+    const statsRes = await fetch(`${baseUrl}/api/admin/analytics?days=7`, {
+      headers: { Authorization: `Bearer ${owner.token}` },
+    });
+    assert.equal(statsRes.status, 200);
+    const stats = await statsRes.json();
+
+    assert.equal(JSON.stringify(stats).includes('<script>'), false);
+
+    // Funnel & applications
+    assert.equal(stats.applications.today, 2);
+    assert.equal(stats.applications.windowTotal, 2);
+    assert.equal(stats.applications.allTime, 2);
+    assert.equal(stats.applications.windowUniqueVisitors, 2);
+    assert.equal(stats.applications.conversionRatePct, 100);
+    assert.equal(stats.applications.socialConversionRatePct, 50);
+    assert.equal(stats.applications.partnerSplit.pair, 1);
+    assert.equal(stats.applications.partnerSplit.solo, 1);
+    assert.equal(stats.daily[stats.daily.length - 1].applications, 2);
+    const lindyDir = stats.applications.byDirection.find((d: { direction: string }) => d.direction === 'Линди-хоп');
+    const balboaDir = stats.applications.byDirection.find((d: { direction: string }) => d.direction === 'Бальбоа');
+    assert.equal(lindyDir?.count, 2);
+    assert.equal(balboaDir?.count, 1);
+
+    // UTM attribution (sanitized values)
+    assert.equal(stats.utmCampaigns.length, 1);
+    assert.equal(stats.utmCampaigns[0].source, 'vk_script');
+    assert.equal(stats.utmCampaigns[0].medium, 'post');
+    assert.equal(stats.utmCampaigns[0].campaign, 'nabor_vesna');
+    assert.equal(stats.utmCampaigns[0].views, 2);
+    assert.equal(stats.utmCampaigns[0].uniqueVisitors, 1);
+    assert.equal(stats.utmCampaigns[0].applications, 1);
+    assert.equal(stats.utmCampaigns[0].conversionRatePct, 100);
+
+    // Engagement
+    const venuesSec = stats.engagement.sections.find((s: { target: string }) => s.target === 'venues');
+    assert.equal(venuesSec?.uniqueVisitors, 2);
+    assert.equal(venuesSec?.totalEvents, 3);
+    assert.equal(venuesSec?.reachPct, 100);
+
+    const venueMapAct = stats.engagement.actions.find((a: { target: string }) => a.target === 'venue_map');
+    assert.equal(venueMapAct?.uniqueVisitors, 1);
+    assert.equal(venueMapAct?.totalEvents, 2);
+    assert.equal(venueMapAct?.reachPct, 50);
+
+    const faqAct = stats.engagement.actions.find((a: { target: string }) => a.target === 'faq_open');
+    assert.equal(faqAct?.uniqueVisitors, 1);
+    assert.equal(faqAct?.totalEvents, 1);
+
+    // 5. Reset analytics clears UTM visits & engagement while preserving real user applications
+    const resetRes = await fetch(`${baseUrl}/api/admin/analytics`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${owner.token}` },
+    });
+    assert.equal(resetRes.status, 200);
+    const afterReset = await resetRes.json();
+    assert.equal(afterReset.applications.allTime, 2);
+    const resetVenues = afterReset.engagement.sections.find((s: { target: string }) => s.target === 'venues');
+    assert.equal(resetVenues?.uniqueVisitors, 0);
+    assert.equal(resetVenues?.totalEvents, 0);
+    const resetVenueMap = afterReset.engagement.actions.find((a: { target: string }) => a.target === 'venue_map');
+    assert.equal(resetVenueMap?.totalEvents, 0);
+    // UTM visit counts reset to 0 (application attribution row remains with 0 visits)
+    assert.equal(afterReset.utmCampaigns[0]?.views ?? 0, 0);
+    assert.equal(afterReset.utmCampaigns[0]?.uniqueVisitors ?? 0, 0);
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
     db.close();

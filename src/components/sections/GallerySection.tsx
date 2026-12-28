@@ -3,6 +3,7 @@ import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Maximize2, X } from 
 import { getNextIndex, getPrevIndex } from '../../data/clubData';
 import { resolveGalleryCaption } from '../../data/cmsSchema';
 import { useSiteContent } from '../../context/SiteContentContext';
+import { recordEngagementApi } from '../../services/publicApi';
 import { DecoDivider } from '../common/DecoDivider';
 import { Reveal } from '../common/Reveal';
 
@@ -19,7 +20,7 @@ function getInitialIsMobile(): boolean {
 }
 
 export function GallerySection() {
-  const { content } = useSiteContent();
+  const { content, isAdmin } = useSiteContent();
   const { siteConfig, galleryItems, mediaLabels } = content;
   const [activeIndex, setActiveIndex] = useState<number | null>(null);
   const [isMobile, setIsMobile] = useState<boolean>(getInitialIsMobile);
@@ -156,7 +157,10 @@ export function GallerySection() {
                 <button
                   key={item.id}
                   type="button"
-                  onClick={() => setActiveIndex(index)}
+                  onClick={() => {
+                    setActiveIndex(index);
+                    if (!isAdmin) recordEngagementApi('action', 'gallery_open');
+                  }}
                   aria-label={`Открыть в полном размере: ${ariaLabel}`}
                   className={`group flex flex-col overflow-hidden rounded-2xl border border-[#DFD3C1] bg-[#FBF7F0] p-2 text-left shadow-[0_2px_10px_rgba(35,27,21,0.04)] transition-all duration-200 ease-out hover:-translate-y-0.5 hover:border-[#B85A06] hover:shadow-[0_14px_30px_rgba(35,27,21,0.1)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D97214] sm:p-2.5 ${spanClass}`}
                 >

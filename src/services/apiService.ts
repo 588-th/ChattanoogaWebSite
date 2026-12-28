@@ -71,12 +71,16 @@ export interface SiteBackupPayload {
   content: SiteContentSnapshot;
 }
 
+export type AnalyticsPeriod = number | 'all';
+
 export interface AnalyticsDayPoint {
   day: string;
   views: number;
   uniqueVisitors: number;
   mobileViews: number;
   desktopViews: number;
+  socialClicks: number;
+  applications: number;
 }
 
 export interface AnalyticsSourceItem {
@@ -94,6 +98,10 @@ export interface AnalyticsSocialClickItem {
 }
 
 export interface AnalyticsSocialSummary {
+  today: number;
+  last7Days: number;
+  last30Days: number;
+  windowTotal: number;
   allTime: number;
   firstDay: string | null;
   byPlacement: {
@@ -104,8 +112,48 @@ export interface AnalyticsSocialSummary {
   items: AnalyticsSocialClickItem[];
 }
 
+export interface AnalyticsApplicationsSummary {
+  today: number;
+  last7Days: number;
+  last30Days: number;
+  windowTotal: number;
+  allTime: number;
+  firstDay: string | null;
+  windowUniqueVisitors: number;
+  conversionRatePct: number;
+  socialConversionRatePct: number;
+  partnerSplit: {
+    solo: number;
+    pair: number;
+  };
+  byDirection: Array<{ direction: string; count: number }>;
+}
+
+export interface AnalyticsUtmItem {
+  source: string;
+  medium: string;
+  campaign: string;
+  views: number;
+  uniqueVisitors: number;
+  applications: number;
+  conversionRatePct: number;
+}
+
+export interface AnalyticsEngagementItem {
+  target: string;
+  uniqueVisitors: number;
+  totalEvents: number;
+  reachPct: number;
+}
+
+export interface AnalyticsEngagementSummary {
+  sections: AnalyticsEngagementItem[];
+  actions: AnalyticsEngagementItem[];
+}
+
 export interface AnalyticsSummary {
   daysWindow: number;
+  isAllTime: boolean;
   today: { views: number; uniqueVisitors: number };
   last7Days: { views: number; uniqueVisitors: number };
   last30Days: { views: number; uniqueVisitors: number };
@@ -114,6 +162,9 @@ export interface AnalyticsSummary {
   daily: AnalyticsDayPoint[];
   topSources: AnalyticsSourceItem[];
   socialClicks: AnalyticsSocialSummary;
+  applications: AnalyticsApplicationsSummary;
+  utmCampaigns: AnalyticsUtmItem[];
+  engagement: AnalyticsEngagementSummary;
 }
 
 async function apiRequest<T>(
@@ -283,8 +334,11 @@ export function recordPageVisitApi(referrer: string): void {
   });
 }
 
-export function fetchAnalyticsApi(token: string, days = 30): Promise<AnalyticsSummary> {
-  const params = new URLSearchParams({ days: String(days) });
+export function fetchAnalyticsApi(
+  token: string,
+  period: AnalyticsPeriod = 30,
+): Promise<AnalyticsSummary> {
+  const params = new URLSearchParams({ days: String(period) });
   return apiRequest<AnalyticsSummary>(`/api/admin/analytics?${params.toString()}`, { token });
 }
 

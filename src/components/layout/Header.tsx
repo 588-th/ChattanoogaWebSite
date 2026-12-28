@@ -4,7 +4,7 @@ import { useSiteContent } from '../../context/SiteContentContext';
 import type { SiteSectionKey } from '../../data/cmsSchema';
 import { ClubLogo } from '../common/ClubLogo';
 import { SocialIcon } from '../common/SocialIcon';
-import { recordSocialClickApi } from '../../services/publicApi';
+import { recordEngagementApi, recordSocialClickApi } from '../../services/publicApi';
 
 const NAV_LINKS: ReadonlyArray<{ key: SiteSectionKey; href: string; label: string }> = [
   { key: 'intake', href: '#intake', label: 'Танцы' },
@@ -107,6 +107,14 @@ export function Header() {
                 href={announcementLinkUrl}
                 target={isExternalAnnouncementLink ? '_blank' : undefined}
                 rel={isExternalAnnouncementLink ? 'noopener noreferrer' : undefined}
+                onClick={() => {
+                  if (!isAdmin) recordEngagementApi('action', 'announcement_click');
+                }}
+                onAuxClick={(event) => {
+                  if (event.button === 1 && !isAdmin) {
+                    recordEngagementApi('action', 'announcement_click');
+                  }
+                }}
                 className="inline-flex items-center gap-1 font-semibold text-[#F2A149] underline decoration-[#F2A149]/50 underline-offset-4 transition-colors hover:text-white"
               >
                 {announcementLinkLabel || 'Подробнее'}

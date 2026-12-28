@@ -7,8 +7,12 @@ import { fileURLToPath } from 'node:url';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import {
   createClubDatabase,
+  ENGAGEMENT_ACTION_TARGETS,
+  ENGAGEMENT_SECTION_TARGETS,
+  type AnalyticsPeriod,
   type AuditRollbackPayload,
   type ClubDatabase,
+  type EngagementKind,
   type SocialClickPlacement,
 } from './server/db.ts';
 import {
@@ -130,11 +134,15 @@ const VISIT_WINDOW_MS = 15 * 60 * 1000;
 const VISIT_MAX_PER_WINDOW = 60;
 const SOCIAL_CLICK_WINDOW_MS = 15 * 60 * 1000;
 const SOCIAL_CLICK_MAX_PER_WINDOW = 60;
+const ENGAGEMENT_WINDOW_MS = 15 * 60 * 1000;
+const ENGAGEMENT_MAX_PER_WINDOW = 120;
 const APPLICATION_WINDOW_MS = 15 * 60 * 1000;
 const APPLICATION_MAX_PER_WINDOW = 5;
 const MAX_RATE_BUCKETS = 5000;
 
 const VALID_SOCIAL_PLACEMENTS = new Set<SocialClickPlacement>(['header', 'footer', 'privacy', 'other']);
+const VALID_ENGAGEMENT_SECTIONS = new Set<string>(ENGAGEMENT_SECTION_TARGETS);
+const VALID_ENGAGEMENT_ACTIONS = new Set<string>(ENGAGEMENT_ACTION_TARGETS);
 
 const APPLICATION_STATUS_LABELS: Record<ApplicationStatus, string> = {
   new: 'Новая',
@@ -147,6 +155,17 @@ const BOT_UA_RE =
   /bot|crawler|spider|slurp|bingpreview|mediapartners|facebookexternalhit|telegrambot|whatsapp|vkshare|lighthouse|headlesschrome|phantomjs|puppeteer|playwright|curl\/|wget\/|python-requests|go-http-client|uptime|monitor/i;
 const MOBILE_UA_RE = /android|iphone|ipad|ipod|mobile|iemobile|opera mini/i;
 const SAFE_HOST_RE = /^[a-z0-9.-]{1,120}$/i;
+
+function sanitizeUtmValue(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const cleaned = raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}._ -]+/gu, '')
+    .replace(/\s+/g, '_')
+    .slice(0, 64);
+  return cleaned;
+}
 
 function getPermTodayDay(): string {
   return new Intl.DateTimeFormat('en-CA', {
@@ -235,6 +254,7 @@ export function createApiApp(db: ClubDatabase, options: ServerOptions = {}) {
   const loginAttempts = new Map<string, RateLimitBucket>();
   const visitAttempts = new Map<string, RateLimitBucket>();
   const socialClickAttempts = new Map<string, RateLimitBucket>();
+  const engagementAttempts = new Map<string, RateLimitBucket>();
   const applicationAttempts = new Map<string, RateLimitBucket>();
   const analyticsSalt = db.getAnalyticsSalt();
 
@@ -287,6 +307,21 @@ export function createApiApp(db: ClubDatabase, options: ServerOptions = {}) {
       return true;
     }
     if (bucket.count >= SOCIAL_CLICK_MAX_PER_WINDOW) {
+      return false;
+    }
+    bucket.count += 1;
+    return true;
+  }
+
+  function checkEngagementRateLimit(ip: string): boolean {
+    const now = Date.now();
+    const bucket = engagementAttempts.get(ip);
+    if (!bucket || bucket.resetAt <= now) {
+      if (engagementAttempts.size >= MAX_RATE_BUCKETS) engagementAttempts.clear();
+      engagementAttempts.set(ip, { count: 1, resetAt: now + ENGAGEMENT_WINDOW_MS });
+      return true;
+    }
+    if (bucket.count >= ENGAGEMENT_MAX_PER_WINDOW) {
       return false;
     }
     bucket.count += 1;
@@ -488,9 +523,20 @@ export function createApiApp(db: ClubDatabase, options: ServerOptions = {}) {
           : '';
     const requestHost = String(req.headers['x-forwarded-host'] ?? req.headers.host ?? '');
     const source = normalizeReferrerSource(rawReferrer, requestHost);
+    const utmSource = sanitizeUtmValue(req.body?.utmSource);
+    const utmMedium = sanitizeUtmValue(req.body?.utmMedium);
+    const utmCampaign = sanitizeUtmValue(req.body?.utmCampaign);
 
     try {
-      db.recordPageVisit({ day, visitorHash, isMobile, source });
+      db.recordPageVisit({
+        day,
+        visitorHash,
+        isMobile,
+        source,
+        utmSource,
+        utmMedium,
+        utmCampaign,
+      });
     } catch {
       // Never break page rendering on analytics write errors
     }
@@ -554,6 +600,58 @@ export function createApiApp(db: ClubDatabase, options: ServerOptions = {}) {
     res.status(204).end();
   });
 
+  app.post('/api/analytics/engagement', (req, res) => {
+    const ua = String(req.headers['user-agent'] ?? '').slice(0, 300);
+    if (!ua || BOT_UA_RE.test(ua)) {
+      res.status(204).end();
+      return;
+    }
+    // Skip events made by authenticated admins
+    const token = extractBearerToken(req);
+    if (token && resolveActorFromToken(token)) {
+      res.status(204).end();
+      return;
+    }
+
+    const clientIp = req.ip || 'unknown';
+    if (!checkEngagementRateLimit(clientIp)) {
+      res.status(204).end();
+      return;
+    }
+
+    const rawKind = typeof req.body?.kind === 'string' ? req.body.kind.trim() : '';
+    const rawTarget = typeof req.body?.target === 'string' ? req.body.target.trim() : '';
+    let kind: EngagementKind | null = null;
+    if (rawKind === 'section' && VALID_ENGAGEMENT_SECTIONS.has(rawTarget)) {
+      kind = 'section';
+    } else if (rawKind === 'action' && VALID_ENGAGEMENT_ACTIONS.has(rawTarget)) {
+      kind = 'action';
+    }
+    if (!kind) {
+      res.status(204).end();
+      return;
+    }
+
+    const day = getPermTodayDay();
+    const visitorHash = crypto
+      .createHmac('sha256', analyticsSalt)
+      .update(`${day}|${clientIp}|${ua}`)
+      .digest('hex')
+      .slice(0, 24);
+
+    try {
+      db.recordEngagement({
+        day,
+        kind,
+        target: rawTarget,
+        visitorHash,
+      });
+    } catch {
+      // Never break page interaction on analytics write errors
+    }
+    res.status(204).end();
+  });
+
   // Public intake application submission (rate-limited + anti-spam honeypot)
   app.post('/api/applications', (req, res) => {
     const clientIp = req.ip || 'unknown';
@@ -577,6 +675,10 @@ export function createApiApp(db: ClubDatabase, options: ServerOptions = {}) {
       return;
     }
 
+    const utmSource = sanitizeUtmValue(req.body?.utmSource);
+    const utmMedium = sanitizeUtmValue(req.body?.utmMedium);
+    const utmCampaign = sanitizeUtmValue(req.body?.utmCampaign);
+
     try {
       const id = generateSafeId('app');
       db.createIntakeApplication({
@@ -586,6 +688,9 @@ export function createApiApp(db: ClubDatabase, options: ServerOptions = {}) {
         direction: check.data.direction,
         partnerMode: check.data.partnerMode,
         comment: check.data.comment,
+        utmSource,
+        utmMedium,
+        utmCampaign,
       });
       res.status(201).json({ ok: true, id });
     } catch {
@@ -1125,10 +1230,15 @@ export function createApiApp(db: ClubDatabase, options: ServerOptions = {}) {
 
   // ── Site visit analytics (admins can view; only owner can reset) ──────────
   app.get('/api/admin/analytics', requireAdmin, (req, res) => {
-    const rawDays = Number(req.query.days ?? 30);
-    const days = Number.isFinite(rawDays) ? rawDays : 30;
+    const rawParam = typeof req.query.days === 'string' ? req.query.days.trim().toLowerCase() : '';
+    const period: AnalyticsPeriod =
+      rawParam === 'all'
+        ? 'all'
+        : Number.isFinite(Number(req.query.days ?? 30))
+          ? Number(req.query.days ?? 30)
+          : 30;
     res.setHeader('Cache-Control', 'no-store');
-    res.json(db.getAnalyticsSummary(days));
+    res.json(db.getAnalyticsSummary(period));
   });
 
   app.delete('/api/admin/analytics', requireOwner, (_req, res) => {

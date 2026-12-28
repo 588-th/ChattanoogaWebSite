@@ -2,11 +2,12 @@ import { useEffect, useState } from 'react';
 import { ChevronDown } from 'lucide-react';
 import { toggleFaqItem } from '../../data/clubData';
 import { useSiteContent } from '../../context/SiteContentContext';
+import { recordEngagementApi } from '../../services/publicApi';
 import { DecoDivider } from '../common/DecoDivider';
 import { Reveal } from '../common/Reveal';
 
 export function FaqSection() {
-  const { content } = useSiteContent();
+  const { content, isAdmin } = useSiteContent();
   const { siteConfig, faqItems } = content;
   const visibleFaqItems = faqItems.filter((item) => item.isVisible !== false);
   const [openId, setOpenId] = useState<string | null>(visibleFaqItems[0]?.id ?? null);
@@ -57,7 +58,12 @@ export function FaqSection() {
                         type="button"
                         aria-expanded={isOpen}
                         aria-controls={panelId}
-                        onClick={() => setOpenId((prev) => toggleFaqItem(prev, item.id))}
+                        onClick={() => {
+                          if (!isOpen && !isAdmin) {
+                            recordEngagementApi('action', 'faq_open');
+                          }
+                          setOpenId((prev) => toggleFaqItem(prev, item.id));
+                        }}
                         className="flex min-h-14 w-full items-center justify-between gap-4 px-6 py-5 text-left transition-colors duration-150 hover:bg-[#F3EBD9]/60 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#D97214]"
                       >
                         <span className="text-[15px] font-semibold leading-snug text-[#231B15] sm:text-base">

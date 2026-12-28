@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { ArrowRight, Check, CheckCircle2, Loader2, ShieldAlert } from 'lucide-react';
 import { useSiteContent } from '../../context/SiteContentContext';
-import { submitIntakeApplicationApi } from '../../services/publicApi';
+import { getStoredUtmParams, submitIntakeApplicationApi } from '../../services/publicApi';
 import type { ApplicationPartnerMode } from '../../data/cmsSchema';
 import { DecoDivider } from '../common/DecoDivider';
 import { Reveal } from '../common/Reveal';
@@ -103,6 +103,7 @@ export function SignupSection({ preselectedDirection }: SignupSectionProps) {
 
     setSubmitting(true);
     try {
+      const utm = getStoredUtmParams();
       await submitIntakeApplicationApi({
         name: trimmedName,
         contact: trimmedContact,
@@ -111,6 +112,9 @@ export function SignupSection({ preselectedDirection }: SignupSectionProps) {
         comment: comment.trim(),
         consentAccepted: true,
         website,
+        utmSource: utm.utmSource,
+        utmMedium: utm.utmMedium,
+        utmCampaign: utm.utmCampaign,
       });
       setSubmittedName(trimmedName);
       setSubmittedDirections(selectedDirections);

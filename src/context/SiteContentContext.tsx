@@ -24,8 +24,9 @@ import {
   type SocialLinkRecord,
   type VenueRecord,
 } from '../data/cmsSchema';
-import { fetchSiteContent, recordPageVisitApi } from '../services/publicApi';
+import { captureUtmParams, fetchSiteContent, recordPageVisitApi } from '../services/publicApi';
 import type {
+  AnalyticsPeriod,
   AnalyticsSummary,
   AuditLogEntry,
   AuthStatusResponse,
@@ -102,7 +103,7 @@ interface SiteContentContextValue {
   resetAdminUserPassword: (id: string, newPassword: string) => Promise<void>;
   listAuditLogs: (options?: { limit?: number; username?: string }) => Promise<AuditLogEntry[]>;
   rollbackAuditLog: (id: number, usernameFilter?: string) => Promise<AuditLogEntry[]>;
-  fetchAnalytics: (days?: number) => Promise<AnalyticsSummary>;
+  fetchAnalytics: (period?: AnalyticsPeriod) => Promise<AnalyticsSummary>;
   resetAnalytics: () => Promise<AnalyticsSummary>;
   fetchApplications: (status?: ApplicationStatus) => Promise<IntakeApplicationRecord[]>;
   updateApplication: (
@@ -216,7 +217,8 @@ export function SiteContentProvider({ children }: { children: ReactNode }) {
     const sendVisit = () => {
       if (visitRecordedRef.current) return;
       visitRecordedRef.current = true;
-      recordPageVisitApi(typeof document !== 'undefined' ? document.referrer : '');
+      const utm = captureUtmParams();
+      recordPageVisitApi(typeof document !== 'undefined' ? document.referrer : '', utm);
     };
 
     let timerId: number | null = null;
@@ -411,10 +413,10 @@ export function SiteContentProvider({ children }: { children: ReactNode }) {
   );
 
   const fetchAnalytics = useCallback(
-    async (days = 30): Promise<AnalyticsSummary> => {
+    async (period: AnalyticsPeriod = 30): Promise<AnalyticsSummary> => {
       const token = requireToken();
       const api = await loadAdminApi();
-      return api.fetchAnalyticsApi(token, days);
+      return api.fetchAnalyticsApi(token, period);
     },
     [requireToken],
   );

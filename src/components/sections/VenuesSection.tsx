@@ -1,10 +1,11 @@
 import { ArrowUpRight, MapPin } from 'lucide-react';
 import { useSiteContent } from '../../context/SiteContentContext';
+import { recordEngagementApi } from '../../services/publicApi';
 import { DecoDivider } from '../common/DecoDivider';
 import { Reveal } from '../common/Reveal';
 
 export function VenuesSection() {
-  const { content } = useSiteContent();
+  const { content, isAdmin } = useSiteContent();
   const { siteConfig, venues } = content;
 
   return (
@@ -68,6 +69,14 @@ export function VenuesSection() {
                         target="_blank"
                         rel="noopener noreferrer"
                         data-testid="venue-map-link"
+                        onClick={() => {
+                          if (!isAdmin) recordEngagementApi('action', 'venue_map');
+                        }}
+                        onAuxClick={(event) => {
+                          if (event.button === 1 && !isAdmin) {
+                            recordEngagementApi('action', 'venue_map');
+                          }
+                        }}
                         className="group/link inline-flex min-h-8 w-fit items-center gap-1.5 text-xs font-semibold text-[#A65206] transition-colors duration-150 hover:text-[#231B15] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D97214] md:min-h-0 md:text-sm"
                       >
                         <MapPin className="h-3.5 w-3.5 shrink-0 md:h-4 md:w-4" aria-hidden="true" />
